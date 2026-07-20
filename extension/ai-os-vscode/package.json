@@ -1,0 +1,71 @@
+{
+  "name": "ai-os-vscode",
+  "displayName": "NIVA AI-OS",
+  "description": "NIVA command bridge for VSCode.",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.125.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:niva.runCommand",
+    "onCommand:niva.analyzeActiveFile",
+    "onCommand:niva.modelHealth",
+    "onCommand:niva.setBackendUrl"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "niva.runCommand",
+        "title": "NIVA: Run Command"
+      },
+      {
+        "command": "niva.analyzeActiveFile",
+        "title": "NIVA: Analyze Active File"
+      },
+      {
+        "command": "niva.modelHealth",
+        "title": "NIVA: Model Health"
+      },
+      {
+        "command": "niva.setBackendUrl",
+        "title": "NIVA: Set Backend URL"
+      }
+    ],
+    "configuration": {
+      "title": "NIVA",
+      "properties": {
+        "niva.backendUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8000",
+          "description": "NIVA backend base URL."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.125.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x",
+    "typescript-eslint": "^8.61.1",
+    "eslint": "^10.5.0",
+    "typescript": "^6.0.3",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.0.0"
+  },
+  "overrides": {
+    "diff": "^8.0.4",
+    "serialize-javascript": "^7.0.6"
+  }
+}

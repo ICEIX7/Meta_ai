@@ -1,0 +1,14 @@
+{
+  "name": "niva-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NIVA desktop shell for the AI-OS local command workspace.",
+  "main": "src/main.js",
+  "scripts": {
+    "dev": "electron .",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^39.2.7"
+  }
+}

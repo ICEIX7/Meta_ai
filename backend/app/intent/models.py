@@ -1,0 +1,31 @@
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+IntentType = Literal[
+    "open_url",
+    "browser_analyze",
+    "desktop_app",
+    "voice_command",
+    "vision_command",
+    "remember",
+    "question",
+    "unknown",
+]
+
+
+class IntentAction(BaseModel):
+    type: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    requires_approval: bool = False
+
+
+class RoutedIntent(BaseModel):
+    intent: IntentType
+    confidence: float = 0.0
+    target: str | None = None
+    reasoning: str
+    actions: list[IntentAction] = Field(default_factory=list)
+    should_use_llm: bool = True
+    memory_tags: list[str] = Field(default_factory=list)
