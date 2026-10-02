@@ -90,6 +90,7 @@ class VisionAnalyzeRequest(BaseModel):
     image_data: str | None = None
     gesture_hint: str | None = None
     source: str = "web-camera"
+    local_only: bool = False
 
 
 class VisionAnalyzeResponse(BaseModel):
@@ -103,3 +104,53 @@ class VisionAnalyzeResponse(BaseModel):
     safety: str
     frame: dict[str, Any] = Field(default_factory=dict)
     suggestions: list[str] = Field(default_factory=list)
+
+
+class WorkflowCreateRequest(BaseModel):
+    name: str
+    trigger: str | None = None
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkflowRunRequest(BaseModel):
+    approved: bool = False
+
+
+class KnowledgeEntityRequest(BaseModel):
+    name: str
+    kind: str = "concept"
+    properties: dict[str, Any] = Field(default_factory=dict)
+
+
+class KnowledgeEdgeRequest(BaseModel):
+    source_id: str
+    relation: str
+    target_id: str
+    properties: dict[str, Any] = Field(default_factory=dict)
+
+
+class BrowserObservationRequest(BaseModel):
+    goal: str
+    url: str = ""
+    title: str = ""
+    text: str = ""
+    actions_taken: list[dict[str, Any]] = Field(default_factory=list)
+    max_steps: int = 8
+
+
+class ContextPayload(BaseModel):
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class SandboxPreviewRequest(BaseModel):
+    goal: str
+    actions: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CouncilRequest(BaseModel):
+    goal: str
+    prompts: list[str] = Field(default_factory=list)
+
+
+class HandoffRequest(BaseModel):
+    state: dict[str, Any] = Field(default_factory=dict)

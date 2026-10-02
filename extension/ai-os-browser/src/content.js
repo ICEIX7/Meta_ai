@@ -9,6 +9,8 @@ const CHAT_SESSIONS_KEY = "nivaChatSessions";
 const ACTIVE_CHAT_KEY = "nivaActiveChatId";
 const POSITION_KEY = "nivaAssistantPosition";
 const MUSIC_AUTOPLAY_KEY = "nivaPendingMusicAutoplay";
+const MUSIC_PLAYBACK_KEY = "nivaPendingMusicPlayback";
+const SEARCH_RESULT_AUTORUN_KEY = "nivaPendingSearchResultAutorun";
 const ASSISTANT_FOLLOW_KEY = "nivaPendingAssistantFollow";
 const DEFAULT_CHAT_TITLE = "New chat";
 const DEFAULT_SYSTEM_MESSAGE = "NIVA พร้อมช่วยบนหน้านี้แล้ว สั่งงานได้เลย";
@@ -21,6 +23,16 @@ const ACTION_TYPES = new Set([
   "press",
   "scroll",
   "extract_page",
+  "open_tab",
+  "close_tab",
+  "switch_tab",
+  "reload_tab",
+  "media_play",
+  "media_pause",
+  "media_mute",
+  "media_unmute",
+  "media_volume",
+  "media_seek",
 ]);
 const DEFAULT_LOCAL_PREFS = {
   hideLauncherWhenOpen: true,
@@ -74,8 +86,26 @@ const NIVA_MARK = `
   </svg>
 `;
 
-if (!document.getElementById(ROOT_ID)) {
-  injectAssistant();
+startBackgroundAutomation();
+
+function startBackgroundAutomation() {
+  runPendingMusicAutoplay(null);
+  runPendingYouTubePlayback(null);
+  runMarkedSearchResultAutorun();
+  window.addEventListener("load", () => runPendingMusicAutoplay(null), { once: true });
+  window.setTimeout(() => runPendingMusicAutoplay(null), 2_000);
+  window.setTimeout(runMarkedSearchResultAutorun, 1_400);
+  installYouTubeAutoplayWatcher(null);
+  installSearchResultAutorunWatcher(null);
+}
+
+async function runMarkedSearchResultAutorun() {
+  const marker = new URLSearchParams(location.hash.slice(1)).get("niva_open_first") === "1";
+  if (!marker) return;
+  const target = await waitForFirstSearchResult();
+  if (!target) return;
+  history.replaceState(null, "", `${location.pathname}${location.search}`);
+  activateElement(target);
 }
 
 function injectAssistant() {
@@ -135,6 +165,13 @@ function injectAssistant() {
         </div>
       </section>
       <section class="aios-settings-panel" aria-label="NIVA settings">
+        <div class="aios-settings-heading">
+          <div>
+            <strong>Settings</strong>
+            <span>เลือกโมเดล เชื่อม backend และตั้งค่าการตอบเสียง</span>
+          </div>
+          <button class="aios-settings-close" type="button">Done</button>
+        </div>
         <label>
           Backend URL
           <input class="aios-backend-url" type="url" value="http://127.0.0.1:8000" />
@@ -231,6 +268,7 @@ function injectAssistant() {
   const chatSaveButton = root.querySelector(".aios-chat-save");
   const settingsButton = root.querySelector(".aios-settings-button");
   const settingsPanel = root.querySelector(".aios-settings-panel");
+  const settingsClose = root.querySelector(".aios-settings-close");
   const backendUrlInput = root.querySelector(".aios-backend-url");
   const modelSelect = root.querySelector(".aios-model-select");
   const profileSelect = root.querySelector(".aios-profile-select");
@@ -355,7 +393,7 @@ function injectAssistant() {
   function closeAssistantPanel() {
     panel.classList.remove("aios-open");
     panel.classList.remove("aios-collapsed");
-    settingsPanel.classList.remove("aios-settings-open");
+    setSettingsOpen(root, settingsPanel, false);
     uploadMenu.classList.remove("aios-upload-menu-open");
     collapse.textContent = "▾";
     collapse.setAttribute("aria-label", "Collapse NIVA Assistant");
@@ -389,7 +427,11 @@ function injectAssistant() {
   });
   restoreAssistantPosition(root);
   runPendingMusicAutoplay(messages);
+  runPendingYouTubePlayback(messages);
+  window.addEventListener("load", () => runPendingMusicAutoplay(messages), { once: true });
+  window.setTimeout(() => runPendingMusicAutoplay(messages), 2_000);
   installYouTubeAutoplayWatcher(messages);
+  installSearchResultAutorunWatcher(messages);
   restorePendingAssistantFollow(openAssistantPanel, messages);
 
   launcher.addEventListener("click", () => {
@@ -408,7 +450,7 @@ function injectAssistant() {
 
   collapse.addEventListener("click", () => {
     const collapsed = panel.classList.toggle("aios-collapsed");
-    settingsPanel.classList.remove("aios-settings-open");
+    setSettingsOpen(root, settingsPanel, false);
     collapse.textContent = collapsed ? "▴" : "▾";
     collapse.setAttribute("aria-label", collapsed ? "Expand NIVA Assistant" : "Collapse NIVA Assistant");
     collapse.setAttribute("title", collapsed ? "Expand NIVA" : "Collapse NIVA");
@@ -493,8 +535,15 @@ function injectAssistant() {
   });
 
   settingsButton.addEventListener("click", () => {
-    settingsPanel.classList.toggle("aios-settings-open");
-    refreshSettings(backendUrlInput, status, modelSelect, profileSelect, modelHealth);
+    const open = !settingsPanel.classList.contains("aios-settings-open");
+    setSettingsOpen(root, settingsPanel, open);
+    if (open) {
+      refreshSettings(backendUrlInput, status, modelSelect, profileSelect, modelHealth);
+    }
+  });
+
+  settingsClose.addEventListener("click", () => {
+    setSettingsOpen(root, settingsPanel, false);
   });
 
   saveSettings.addEventListener("click", async () => {
@@ -892,7 +941,7 @@ function injectAssistant() {
       const safeActions = filterActionsForCommand(actions, command, pageContext);
       if (safeActions.length > 0) {
         appendMessage(messages, `นีว่าเตรียม action บนหน้านี้ ${safeActions.length} รายการ ตรวจดูก่อนให้รันค่ะ`, "assistant");
-        appendApproval(messages, safeActions);
+        appendApproval(messages, safeActions, command);
       } else if (actions.length > 0) {
         appendMessage(
           messages,
@@ -1242,6 +1291,11 @@ function formatBytes(bytes) {
   return `${(value / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function setSettingsOpen(root, settingsPanel, open) {
+  root.classList.toggle("aios-settings-mode", Boolean(open));
+  settingsPanel.classList.toggle("aios-settings-open", Boolean(open));
+}
+
 async function refreshSettings(input, statusNode, modelSelect, profileSelect, modelHealth) {
   try {
     const response = await chrome.runtime.sendMessage({
@@ -1448,6 +1502,16 @@ async function refreshBackendStatus(statusNode, messages) {
 }
 
 function parseLocalActions(command) {
+  const browserControlActions = parseBrowserControlActions(command);
+  if (browserControlActions.length > 0) {
+    return browserControlActions;
+  }
+
+  const compoundActions = parseCompoundNavigationActions(command);
+  if (compoundActions.length > 0) {
+    return compoundActions;
+  }
+
   const mapActions = parseMapNavigation(command);
   if (mapActions.length > 0) {
     return mapActions;
@@ -1502,6 +1566,16 @@ function shouldUseWebAutomation(command) {
 
   return /(^|\s|\/)(กด|คลิก|click|tap|กรอก|พิมพ์|ใส่|fill|type|press|scroll|เลื่อน|ค้นหา|search|find|อ่านข้อความ|สรุปหน้านี้|วิเคราะห์หน้านี้|page context|extract)(\s|$)/i.test(text)
     || /(เข้าหน้า|ไปหน้า|เปิดหน้า|สมัคร|ลงทะเบียน|เข้าสู่ระบบ|ล็อกอิน|login|sign in|signup|register|get started)/i.test(text);
+}
+
+function shouldClickFirstSearchResult(command) {
+  const text = normalizeIntentText(command);
+  if (!text) {
+    return false;
+  }
+
+  return /(กด|เปิด|เล่น|เลือก|เอา|click|open|play|choose).*(อันแรก|ผลลัพธ์แรก|รายการแรก|เพลงแรก|คลิปแรก|first result|first one|top result)/i.test(text)
+    || /(เอาสักเพลง|อะไรก็ได้|เพลงอะไรก็ได้|สักเพลง)/i.test(text);
 }
 
 function isPageAnalysisCommand(command) {
@@ -1755,17 +1829,24 @@ function inferSearchActions(text, pageContext) {
     return [];
   }
 
+  const autoClickFirstResult = shouldClickFirstSearchResult(text);
+
   return [
     {
       type: "fill",
       selector: input.selector,
       value: query,
       description: `Search for "${query}"`,
+      searchQuery: query,
+      autoClickFirstResult,
     },
     {
       type: "press",
       key: "Enter",
+      selector: input.selector,
       description: "Submit search",
+      searchQuery: query,
+      autoClickFirstResult,
     },
   ];
 }
@@ -1898,6 +1979,18 @@ function parseManualActions(command) {
     ];
   }
 
+  if (["play", "pause", "mute", "unmute"].includes(name)) {
+    return [{ type: `media_${name}`, autoRun: true }];
+  }
+
+  if (name === "volume") {
+    return [{ type: "media_volume", volume: Math.max(0, Math.min(100, Number(argument))) / 100, autoRun: true }];
+  }
+
+  if (name === "seek") {
+    return [{ type: "media_seek", seconds: Number(argument || 0), autoRun: true }];
+  }
+
   if (name === "open" || name === "go" || name === "navigate") {
     return [
       {
@@ -1907,6 +2000,21 @@ function parseManualActions(command) {
     ];
   }
 
+  return [];
+}
+
+function parseBrowserControlActions(command) {
+  const text = normalizeIntentText(command);
+  if (/^(?:ช่วย)?(?:เปิดเสียง|unmute)/.test(text)) return [{ type: "media_unmute", autoRun: true }];
+  if (/^(?:ช่วย)?(?:เล่น|play|resume)(?:วิดีโอ|คลิป|เพลง|video|music)?/.test(text)) return [{ type: "media_play", autoRun: true }];
+  if (/^(?:ช่วย)?(?:หยุด|พัก|pause)(?:วิดีโอ|คลิป|เพลง|video|music)?/.test(text)) return [{ type: "media_pause", autoRun: true }];
+  if (/^(?:ช่วย)?(?:ปิดเสียง|mute)/.test(text)) return [{ type: "media_mute", autoRun: true }];
+  const volume = text.match(/(?:ปรับ|ลด|เพิ่ม|ตั้ง|set)?\s*(?:เสียง|volume)(?:เป็น|ที่|to)?\s*(\d{1,3})\s*%?/i);
+  if (volume) return [{ type: "media_volume", volume: Math.max(0, Math.min(100, Number(volume[1]))) / 100, autoRun: true }];
+  if (/^(?:ปิดแท็บ|close tab)/i.test(text)) return [{ type: "close_tab", autoRun: true }];
+  if (/^(?:โหลดใหม่|รีเฟรช|reload|refresh)/i.test(text)) return [{ type: "reload_tab", autoRun: true }];
+  const newTab = text.match(/^(?:เปิดแท็บใหม่|open new tab)(?:\s+(?:ไปที่|to))?\s+(.+)/i);
+  if (newTab) return [{ type: "open_tab", url: newTab[1], autoRun: true }];
   return [];
 }
 
@@ -1948,6 +2056,64 @@ function parseNaturalNavigation(command) {
       url: target,
     },
   ];
+}
+
+function parseCompoundNavigationActions(command) {
+  const normalized = normalizeSpokenNavigationCommand(command);
+  const match = normalized.match(/^(?:ช่วย|รบกวน|please|นิวา|niva)?\s*(?:navigate to|go to|ไปที่|เปิด|เข้า|ไป|open)\s+(.+?)\s*(?:แล้วก็|แล้ว|จากนั้น|ต่อด้วย|and then|then)\s+(.+)$/i);
+  if (!match?.[1] || !match?.[2]) {
+    return [];
+  }
+
+  const target = cleanNavigationTarget(match[1]);
+  const url = normalizeUrl(target);
+  if (!url || isGoogleSearchFallback(url, target)) {
+    return [];
+  }
+
+  return [
+    {
+      type: "navigate_to_url",
+      url,
+      followUpActions: parseFollowUpPageActions(match[2]),
+    },
+  ];
+}
+
+function parseFollowUpPageActions(value) {
+  const text = normalizeIntentText(value);
+  if (!text) {
+    return [];
+  }
+
+  const clickMatch = text.match(/(?:กด|คลิก|เปิด|เข้า|ไป|click|tap|open)\s+(.+?)(?:\s*(?:ให้หน่อย|หน่อย|ด้วย|ครับ|ค่ะ|คับ|จ้า))?$/i);
+  const target = cleanPageActionTarget(clickMatch?.[1] || text);
+  if (!target) {
+    return [];
+  }
+
+  return [
+    {
+      type: "click_text",
+      text: target,
+      alternateTexts: getClickTargetAliases(target),
+      description: `Click "${target}" after navigation`,
+    },
+  ];
+}
+
+function getClickTargetAliases(target) {
+  const text = normalizeIntentText(target);
+  if (/(แชท|chat|message|messenger|ข้อความ|กล่องข้อความ|inbox)/i.test(text)) {
+    return ["แชท", "chat", "messenger", "message", "messages", "ข้อความ", "กล่องข้อความ", "inbox"];
+  }
+  if (/(แจ้งเตือน|notification|notifications)/i.test(text)) {
+    return ["แจ้งเตือน", "notification", "notifications"];
+  }
+  if (/(โปรไฟล์|profile|account|บัญชี)/i.test(text)) {
+    return ["โปรไฟล์", "profile", "account", "บัญชี"];
+  }
+  return [target];
 }
 
 function parseMapNavigation(command) {
@@ -2039,6 +2205,7 @@ function parseSearchNavigation(command) {
   if (!explicitPlatform && !explicitDomain) {
     const siteSearch = findCurrentSiteSearchInput();
     if (siteSearch) {
+      const autoClickFirstResult = shouldClickFirstSearchResult(command);
       return [
         {
           type: "fill",
@@ -2047,6 +2214,8 @@ function parseSearchNavigation(command) {
           autoRun: true,
           siteSearch: true,
           siteName: getCurrentSiteName(),
+          searchQuery: query,
+          autoClickFirstResult,
         },
         {
           type: "press",
@@ -2056,6 +2225,7 @@ function parseSearchNavigation(command) {
           siteSearch: true,
           siteName: getCurrentSiteName(),
           searchQuery: query,
+          autoClickFirstResult,
         },
       ];
     }
@@ -2076,6 +2246,7 @@ function parseSearchNavigation(command) {
       url: buildSearchUrl(platform, query),
       searchPlatform: platform,
       searchQuery: query,
+      autoClickFirstResult: shouldClickFirstSearchResult(command),
     },
   ];
 }
@@ -2278,6 +2449,7 @@ function cleanSearchQuery(command, platform = "", domain = "") {
     .replace(/(ช่วย)?\s*(ค้นหา|หา|เสิร์ช|search|look up|find)\s*(ให้)?\s*/gi, " ")
     .replace(/\b(search for|search on|search in)\b/gi, " ")
     .replace(/(?:บน|ใน|on|in)\s*(เว็บนี้|หน้านี้|this site|this page|current site|current page)\s*/gi, " ")
+    .replace(/(?:บน|ใน|on|in)\s*(?:หน้า\s*)?(?:เว็บ|web|website|site)\s*(?:[a-z0-9.-]+|youtube|yt|facebook|fb|roblox|google|spotify|github|ยูทูป|เฟสบุ๊ค|เฟส|โรบล็อกซ์|กูเกิล|สปอติฟาย)?\s*/gi, " ")
     .replace(/(ให้หน่อย|หน่อย|ด้วย|ครับ|ค่ะ|คับ|จ้า|please|ให้ได้ไหม|ได้ไหม)\s*$/gi, " ")
     .trim();
 
@@ -2395,11 +2567,16 @@ function extractDirectedSearchQuery(command) {
     .replace(/\s+/g, " ")
     .trim();
   const searchVerb = "(?:ค้นหา|หา|เสิร์ช|search|look up|find)";
-  const siteTarget = "(?:บน|ใน|on|in)\\s*(?:หน้า\\s*)?(?:เว็บ|web|website|site)?\\s*(?:[a-z0-9.-]+|youtube|yt|facebook|fb|roblox|google|spotify|tiktok|instagram|ig|shopee|lazada|เว็บนี้|หน้านี้|this site|this page|current site|current page)?";
+  const siteTarget = "(?:บน|ใน|on|in)\\s*(?:หน้า\\s*)?(?:เว็บ|web|website|site)?\\s*(?:[a-z0-9.-]+|youtube|yt|facebook|fb|roblox|google|spotify|tiktok|instagram|ig|shopee|lazada|เว็บนี้|หน้านี้|this site|this page|current site|current page|ยูทูป|เฟสบุ๊ค|เฟส|โรบล็อกซ์|กูเกิล|สปอติฟาย)?";
 
   const siteThenQuery = text.match(new RegExp(`^${siteTarget}\\s*${searchVerb}\\s+(.+)$`, "i"));
   if (siteThenQuery?.[1]) {
     return siteThenQuery[1];
+  }
+
+  const verbSiteThenQuery = text.match(new RegExp(`^${searchVerb}\\s*${siteTarget}\\s+(.+)$`, "i"));
+  if (verbSiteThenQuery?.[1]) {
+    return verbSiteThenQuery[1];
   }
 
   const queryThenSite = text.match(new RegExp(`^${searchVerb}\\s+(.+?)\\s+${siteTarget}$`, "i"));
@@ -2543,7 +2720,7 @@ function parseMusicNavigation(command) {
   }
 
   return {
-    url: `https://www.youtube.com/results?search_query=${encoded}`,
+    url: `https://www.youtube.com/results?search_query=${encoded}${shouldAutoPlay ? "#niva_autoplay=1" : ""}`,
     platform,
     query,
     autoPlayFirst: shouldAutoPlay,
@@ -2579,6 +2756,7 @@ function cleanMusicQuery(command) {
     .replace(/เปิด\s*เพลง\s*(ของ|ขอ)?\s*/gi, "")
     .replace(/(เล่น|ฟัง)\s*เพลง\s*(ของ|ขอ)?\s*/gi, "")
     .replace(/(เอา\s*สัก\s*เพลง|สัก\s*เพลง|อะไรก็ได้เลย|อะไรก็ได้)\s*/gi, " ")
+    .replace(/(ให้\s*นีว่า\s*)?(เลือก|สุ่ม|pick|choose)\s*/gi, " ")
     .replace(/(เปิด|เล่น|ฟัง|หา|search|play|open)\s*/gi, "")
     .replace(/(เพลง|music|song|track|artist|ศิลปิน)\s*/gi, "")
     .replace(/(ให้หน่อย|หน่อย|ด้วย|ครับ|ค่ะ|คับ|จ้า|please|เอา\s*สัก|สัก)\s*/gi, " ")
@@ -2624,9 +2802,9 @@ function extractKnownSiteFromSentence(command) {
 function cleanNavigationTarget(value) {
   return String(value || "")
     .trim()
-    .replace(/^(เว็บ|เว็ป|website|site|app|แอป|แอพ)\s*/i, "")
+    .replace(/^(หน้า|เพจ|เว็บ|เว็ป|website|site|app|แอป|แอพ)\s*/i, "")
     .replace(/\s*(ใน\s*(tab|แท็บ)\s*ใหม่|แท็บใหม่|tab ใหม่|new tab)$/i, "")
-    .replace(/\s*(เว็บ|เว็ป|website|site|app|แอป|แอพ)$/i, "")
+    .replace(/\s*(หน้า|เพจ|เว็บ|เว็ป|website|site|app|แอป|แอพ)$/i, "")
     .trim();
 }
 
@@ -2715,7 +2893,7 @@ function isActionSafeForCommand(action, command, pageContext) {
     return false;
   }
 
-  if (["navigate_to_url", "scroll", "extract_page", "press"].includes(action.type)) {
+  if (["navigate_to_url", "scroll", "extract_page", "press", "open_tab", "close_tab", "switch_tab", "reload_tab", "media_play", "media_pause", "media_mute", "media_unmute", "media_volume", "media_seek"].includes(action.type)) {
     return true;
   }
 
@@ -2809,6 +2987,16 @@ function normalizeAction(action) {
     "browser.press": "press",
     "browser.scroll": "scroll",
     "browser.extract_page": "extract_page",
+    "browser.open_tab": "open_tab",
+    "browser.close_tab": "close_tab",
+    "browser.switch_tab": "switch_tab",
+    "browser.reload": "reload_tab",
+    "browser.media_play": "media_play",
+    "browser.media_pause": "media_pause",
+    "browser.media_mute": "media_mute",
+    "browser.media_unmute": "media_unmute",
+    "browser.media_volume": "media_volume",
+    "browser.media_seek": "media_seek",
   };
 
   return {
@@ -2818,7 +3006,7 @@ function normalizeAction(action) {
   };
 }
 
-function appendApproval(container, actions) {
+function appendApproval(container, actions, goal = "") {
   const card = document.createElement("div");
   card.className = "aios-approval";
   card.innerHTML = `
@@ -2840,7 +3028,7 @@ function appendApproval(container, actions) {
     const timeline = appendExecutionTimeline(container, actions);
 
     try {
-      const results = await executeActions(actions, timeline);
+      const results = await executeActions(actions, timeline, goal);
       const reply = formatActionResults(results);
       appendMessage(container, reply, "assistant");
       speakReplyFromPrefs(reply);
@@ -2940,7 +3128,7 @@ function announceNavigationSuccess(container, actions) {
   }
 }
 
-async function executeActions(actions, timeline = null) {
+async function executeActions(actions, timeline = null, goal = "") {
   const results = [];
 
   for (const [index, action] of actions.entries()) {
@@ -2953,6 +3141,17 @@ async function executeActions(actions, timeline = null) {
       updateTimelineStep(timeline, index, "failed");
       throw error;
     }
+  }
+
+  if (goal) {
+    const observation = await chrome.runtime.sendMessage({
+      type: "AI_OS_BROWSER_OBSERVE",
+      payload: { goal, context: collectPageContext(), actionsTaken: actions, maxSteps: 8 },
+    });
+    results.push({
+      type: "verification",
+      ...(observation?.result || { done: false, reason: observation?.error || "Verification unavailable" }),
+    });
   }
 
   return results;
@@ -3007,6 +3206,35 @@ function markTimelineFailed(timeline, message) {
 }
 
 async function executeAction(action) {
+  if (["open_tab", "close_tab", "switch_tab", "reload_tab"].includes(action.type)) {
+    const controlMap = { open_tab: "open_tab", close_tab: "close_tab", switch_tab: "switch_tab", reload_tab: "reload" };
+    const response = await chrome.runtime.sendMessage({
+      type: "AI_OS_BROWSER_CONTROL",
+      payload: { action: controlMap[action.type], url: action.url, tabId: action.tabId, active: action.active },
+    });
+    if (!response?.ok) throw new Error(response?.error || "Browser tab action failed");
+    return { action: describeAction(action), status: "success", type: action.type, output: response.result };
+  }
+
+  if (action.type.startsWith("media_")) {
+    const media = findPrimaryMedia();
+    if (!media) throw new Error("ไม่พบวิดีโอหรือเสียงที่ควบคุมได้ในหน้านี้");
+    if (action.type === "media_play") await media.play();
+    if (action.type === "media_pause") media.pause();
+    if (action.type === "media_mute") media.muted = true;
+    if (action.type === "media_unmute") media.muted = false;
+    if (action.type === "media_volume") {
+      const volume = Math.max(0, Math.min(1, Number(action.volume ?? action.value ?? 1)));
+      media.volume = volume;
+      media.muted = volume === 0;
+    }
+    if (action.type === "media_seek") {
+      const seconds = Number(action.seconds ?? action.value ?? 0);
+      media.currentTime = Math.max(0, Math.min(Number.isFinite(media.duration) ? media.duration : seconds, seconds));
+    }
+    return { action: describeAction(action), status: "success", type: action.type, paused: media.paused, muted: media.muted, volume: media.volume, currentTime: media.currentTime };
+  }
+
   if (action.type === "navigate_to_url") {
     const url = normalizeUrl(action.url || action.href || action.value);
     if (!url) {
@@ -3016,15 +3244,26 @@ async function executeAction(action) {
     if (action.autoPlayFirst) {
       await rememberPendingMusicAutoplay(action);
     }
+    if (action.autoClickFirstResult) {
+      await rememberPendingSearchResultAutorun(action);
+    }
     location.assign(url);
     if (action.autoPlayFirst) {
       window.setTimeout(() => runPendingMusicAutoplayForCurrentUrl(null), 1_200);
+    }
+    if (action.autoClickFirstResult) {
+      window.setTimeout(() => runPendingSearchResultAutorun(null), 1_400);
     }
     return {
       action: describeAction(action),
       status: "success",
       type: action.type,
       url,
+      searchPlatform: action.searchPlatform || action.platform || "",
+      searchQuery: action.searchQuery || action.query || "",
+      autoPlayFirst: Boolean(action.autoPlayFirst),
+      autoClickFirstResult: Boolean(action.autoClickFirstResult),
+      mapQuery: action.mapQuery || "",
     };
   }
 
@@ -3093,6 +3332,10 @@ async function executeAction(action) {
       } else if (form) {
         form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       }
+      if (action.autoClickFirstResult) {
+        await rememberPendingSearchResultAutorun(action);
+        window.setTimeout(() => runPendingSearchResultAutorun(null), 1_400);
+      }
     }
     return {
       action: describeAction(action),
@@ -3102,6 +3345,7 @@ async function executeAction(action) {
       siteSearch: Boolean(action.siteSearch),
       siteName: action.siteName || "",
       searchQuery: action.searchQuery || "",
+      autoClickFirstResult: Boolean(action.autoClickFirstResult),
     };
   }
 
@@ -3131,6 +3375,11 @@ async function executeAction(action) {
   throw new Error(`Unsupported action: ${action.type}`);
 }
 
+function findPrimaryMedia() {
+  const media = Array.from(document.querySelectorAll("video, audio")).filter(isVisibleElement);
+  return media.find((item) => !item.paused) || media.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0] || null;
+}
+
 async function rememberPendingAssistantFollow(action, url) {
   try {
     await chrome.storage.local.set({
@@ -3138,6 +3387,7 @@ async function rememberPendingAssistantFollow(action, url) {
         createdAt: Date.now(),
         url,
         label: describeAction(action),
+        actions: Array.isArray(action.followUpActions) ? action.followUpActions.slice(0, 4) : [],
       },
     });
   } catch {
@@ -3171,8 +3421,72 @@ async function restorePendingAssistantFollow(openAssistantPanel, container) {
 
   window.setTimeout(() => {
     openAssistantPanel({ focusInput: false });
-    appendMessage(container, "นีว่าตามมาหน้านี้แล้วค่ะ สั่งต่อได้เลย", "assistant");
+    runPendingFollowUpActions(container, pending.actions);
   }, 260);
+}
+
+async function runPendingFollowUpActions(container, actions) {
+  const safeActions = normalizeActions(actions).filter((action) => action.type !== "navigate_to_url");
+  if (safeActions.length === 0) {
+    appendMessage(container, "นีว่าตามมาหน้านี้แล้วค่ะ สั่งต่อได้เลย", "assistant");
+    return;
+  }
+
+  try {
+    const readyActions = await waitForFollowUpActions(safeActions);
+    if (readyActions.length === 0) {
+      appendMessage(container, "นีว่าตามมาหน้านี้แล้วค่ะ แต่ยังไม่เจอปุ่มที่ต้องกด ลองบอกชื่อปุ่มบนหน้านี้อีกทีได้เลย", "error");
+      return;
+    }
+
+    appendMessage(container, "นีว่าตามมาหน้านี้แล้วค่ะ กำลังทำขั้นต่อไปให้เลย", "assistant");
+    const timeline = appendExecutionTimeline(container, readyActions);
+    const results = await executeActions(readyActions, timeline);
+    const reply = formatActionResults(results);
+    appendMessage(container, reply, "assistant");
+    speakReplyFromPrefs(reply);
+  } catch (error) {
+    appendMessage(container, error instanceof Error ? error.message : "ทำขั้นต่อไปไม่สำเร็จ", "error");
+  }
+}
+
+function waitForFollowUpActions(actions) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + 12_000;
+
+    const find = () => {
+      const ready = actions
+        .map((action) => resolveFollowUpAction(action))
+        .filter(Boolean);
+      if (ready.length > 0 || Date.now() > deadline) {
+        resolve(ready);
+        return;
+      }
+      window.setTimeout(find, 450);
+    };
+
+    find();
+  });
+}
+
+function resolveFollowUpAction(action) {
+  if (action.type !== "click_text") {
+    return action;
+  }
+
+  const labels = Array.from(new Set([action.text, ...(Array.isArray(action.alternateTexts) ? action.alternateTexts : [])].filter(Boolean)));
+  for (const label of labels) {
+    const target = findClickableByText(label);
+    if (target) {
+      return {
+        ...action,
+        text: label,
+        description: action.description || `Click "${label}"`,
+      };
+    }
+  }
+
+  return null;
 }
 
 function isSameNavigationTarget(currentUrl, targetUrl) {
@@ -3195,11 +3509,13 @@ function findClickableByText(text) {
     document.querySelectorAll(
       "button, a, input[type='button'], input[type='submit'], [role='button'], label",
     ),
-  ).filter(isVisibleElement);
+  )
+    .filter((element) => !element.closest(`#${ROOT_ID}`))
+    .filter(isVisibleElement);
 
   return candidates.find((element) => {
     const label = getElementLabel(element).toLowerCase();
-    return label.includes(normalizedText);
+    return label.includes(normalizedText) || normalizedText.includes(label);
   });
 }
 
@@ -3254,6 +3570,20 @@ async function rememberPendingMusicAutoplay(action) {
   }
 }
 
+async function rememberPendingSearchResultAutorun(action) {
+  try {
+    await chrome.storage.local.set({
+      [SEARCH_RESULT_AUTORUN_KEY]: {
+        createdAt: Date.now(),
+        query: action.searchQuery || action.query || action.value || "",
+        platform: action.searchPlatform || action.platform || getCurrentSiteName(),
+      },
+    });
+  } catch {
+    // Search-result autorun is best-effort.
+  }
+}
+
 async function runPendingMusicAutoplay(container) {
   if (!isYouTubeSearchPage()) {
     return;
@@ -3275,6 +3605,17 @@ async function runPendingMusicAutoplayForCurrentUrl(container) {
     return;
   }
 
+  const autoplayFromUrl =
+    new URLSearchParams(location.search).get("niva_autoplay") === "1" ||
+    new URLSearchParams(location.hash.slice(1)).get("niva_autoplay") === "1";
+  if ((!pending || Date.now() - Number(pending.createdAt || 0) > 45_000) && autoplayFromUrl) {
+    pending = {
+      createdAt: Date.now(),
+      query: new URLSearchParams(location.search).get("search_query") || "",
+      platform: "youtube",
+    };
+  }
+
   if (!pending || Date.now() - Number(pending.createdAt || 0) > 45_000) {
     return;
   }
@@ -3291,10 +3632,148 @@ async function runPendingMusicAutoplayForCurrentUrl(container) {
     if (container) {
       appendMessage(container, "เจอเพลงแล้วค่ะ กำลังกดเพลงแรกให้เลย", "assistant");
     }
+    await rememberPendingYouTubePlayback(pending);
+    prepareYouTubeAutoplayTarget(target);
     activateElement(target);
   } finally {
     try {
       await chrome.storage.local.remove(MUSIC_AUTOPLAY_KEY);
+    } catch {
+      // Ignore cleanup failures.
+    }
+  }
+}
+
+async function rememberPendingYouTubePlayback(pending) {
+  try {
+    await chrome.storage.local.set({
+      [MUSIC_PLAYBACK_KEY]: {
+        createdAt: Date.now(),
+        query: pending?.query || "",
+        platform: "youtube",
+      },
+    });
+  } catch {
+    // Playback retry is best-effort; the watch URL still carries autoplay=1.
+  }
+}
+
+function prepareYouTubeAutoplayTarget(target) {
+  const anchor = target?.closest?.("a[href]") || target;
+  const rawHref = anchor?.href || anchor?.getAttribute?.("href");
+  if (!rawHref) return;
+
+  try {
+    const url = new URL(rawHref, location.origin);
+    url.searchParams.set("autoplay", "1");
+    url.searchParams.set("niva_play", "1");
+    anchor.href = url.href;
+  } catch {
+    // Keep the original YouTube result URL when it cannot be normalized.
+  }
+}
+
+async function runPendingYouTubePlayback(container) {
+  if (!isYouTubeWatchPage()) return;
+
+  let pending = null;
+  try {
+    const stored = await chrome.storage.local.get(MUSIC_PLAYBACK_KEY);
+    pending = stored[MUSIC_PLAYBACK_KEY];
+  } catch {
+    return;
+  }
+
+  const requestedByUrl = new URLSearchParams(location.search).get("niva_play") === "1";
+  if ((!pending || Date.now() - Number(pending.createdAt || 0) > 60_000) && requestedByUrl) {
+    pending = { createdAt: Date.now(), platform: "youtube" };
+  }
+  if (!pending || Date.now() - Number(pending.createdAt || 0) > 60_000) return;
+
+  const media = await waitForYouTubeMedia();
+  if (!media) {
+    if (container) appendMessage(container, "เปิดคลิปแล้ว แต่ยังไม่พบตัวเล่นวิดีโอของ YouTube", "system");
+    return;
+  }
+
+  try {
+    await chrome.runtime.sendMessage({
+      type: "AI_OS_BROWSER_CONTROL",
+      payload: { action: "unmute_tab" },
+    });
+  } catch {
+    // The page-level media controls below still work when tab control is unavailable.
+  }
+
+  media.muted = false;
+  if (media.volume === 0) media.volume = 0.75;
+
+  try {
+    await media.play();
+  } catch {
+    const playButton = document.querySelector("button.ytp-large-play-button, button.ytp-play-button");
+    if (playButton) activateElement(playButton);
+    try {
+      await media.play();
+    } catch {
+      // A browser-level autoplay policy may still require one physical click.
+    }
+  }
+
+  if (!media.paused) {
+    try {
+      await chrome.storage.local.remove(MUSIC_PLAYBACK_KEY);
+    } catch {
+      // Ignore cleanup failures after playback has started.
+    }
+    if (container) appendMessage(container, "เปิดคลิปและเริ่มเล่นเพลงให้แล้วค่ะ", "assistant");
+  }
+}
+
+function waitForYouTubeMedia() {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + 15_000;
+    const find = () => {
+      const media = document.querySelector("video.html5-main-video") || findPrimaryMedia();
+      if (media || Date.now() > deadline) {
+        resolve(media || null);
+        return;
+      }
+      window.setTimeout(find, 400);
+    };
+    find();
+  });
+}
+
+async function runPendingSearchResultAutorun(container) {
+  let pending = null;
+  try {
+    const stored = await chrome.storage.local.get(SEARCH_RESULT_AUTORUN_KEY);
+    pending = stored[SEARCH_RESULT_AUTORUN_KEY];
+  } catch {
+    return;
+  }
+
+  if (!pending || Date.now() - Number(pending.createdAt || 0) > 45_000) {
+    return;
+  }
+
+  try {
+    const target = await waitForFirstSearchResult();
+    if (!target) {
+      if (container) {
+        appendMessage(container, "ค้นหาให้แล้วค่ะ แต่ยังไม่เจอผลลัพธ์แรกที่ปลอดภัยพอให้กดเอง", "system");
+      }
+      return;
+    }
+
+    if (container) {
+      appendMessage(container, "เจอผลลัพธ์แรกแล้วค่ะ กำลังกดเข้าให้เลย", "assistant");
+    }
+    activateElement(target);
+  } finally {
+    try {
+      await chrome.storage.local.remove(SEARCH_RESULT_AUTORUN_KEY);
     } catch {
       // Ignore cleanup failures.
     }
@@ -3312,8 +3791,25 @@ function installYouTubeAutoplayWatcher(container) {
       return;
     }
     lastUrl = location.href;
-    window.setTimeout(() => runPendingMusicAutoplay(container), 700);
+    window.setTimeout(() => {
+      runPendingMusicAutoplay(container);
+      runPendingYouTubePlayback(container);
+    }, 700);
   }, 500);
+}
+
+function installSearchResultAutorunWatcher(container) {
+  let lastUrl = location.href;
+  window.setInterval(() => {
+    if (location.href === lastUrl) {
+      return;
+    }
+    lastUrl = location.href;
+    window.setTimeout(() => {
+      runPendingSearchResultAutorun(container);
+      runMarkedSearchResultAutorun();
+    }, 700);
+  }, 600);
 }
 
 function isYouTubeSearchPage() {
@@ -3321,6 +3817,14 @@ function isYouTubeSearchPage() {
     /(^|\.)youtube\.com$/i.test(location.hostname) &&
     location.pathname === "/results" &&
     new URLSearchParams(location.search).has("search_query")
+  );
+}
+
+function isYouTubeWatchPage() {
+  return (
+    /(^|\.)youtube\.com$/i.test(location.hostname) &&
+    location.pathname === "/watch" &&
+    new URLSearchParams(location.search).has("v")
   );
 }
 
@@ -3341,21 +3845,43 @@ function waitForFirstYouTubePlayableResult() {
   });
 }
 
+function waitForFirstSearchResult() {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + 12_000;
+
+    const find = () => {
+      const target = findFirstSearchResult();
+      if (target || Date.now() > deadline) {
+        resolve(target);
+        return;
+      }
+      window.setTimeout(find, 450);
+    };
+
+    find();
+  });
+}
+
 function findFirstYouTubePlayableResult() {
   const selectors = [
     "ytd-video-renderer a#video-title[href^='/watch']",
     "ytd-video-renderer a#video-title[href*='watch?v=']",
+    "ytd-video-renderer a[href*='watch?v=']",
     "ytd-rich-item-renderer a#video-title-link[href^='/watch']",
     "ytd-rich-grid-media a#video-title-link[href^='/watch']",
+    "ytd-rich-grid-media a[href*='watch?v=']",
+    "ytd-compact-video-renderer a[href*='watch?v=']",
     "a#video-title[href^='/watch']",
     "a#video-title-link[href^='/watch']",
     "a[href^='/watch'][aria-label]",
+    "a.yt-simple-endpoint[href*='watch?v=']",
+    "a[href*='/watch?v=']",
   ];
 
   for (const selector of selectors) {
     const match = Array.from(document.querySelectorAll(selector)).find((element) => {
       const href = element.getAttribute("href") || "";
-      return isVisibleElement(element) && href.includes("watch?v=");
+      return isYouTubePlayableHref(href) && !element.closest(`#${ROOT_ID}`);
     });
     if (match) {
       return match;
@@ -3363,6 +3889,72 @@ function findFirstYouTubePlayableResult() {
   }
 
   return null;
+}
+
+function findFirstSearchResult() {
+  if (isYouTubeSearchPage()) {
+    return findFirstYouTubePlayableResult();
+  }
+
+  const selectors = [
+    "[data-testid='search-result'] a[href]",
+    "[data-testid='result'] a[href]",
+    "[role='main'] article a[href]",
+    "[role='main'] [role='article'] a[href]",
+    "[role='main'] a[href]",
+    "main article a[href]",
+    "main a[href]",
+    "[data-testid='game-card'] a[href]",
+    "[data-testid='experience-tile'] a[href]",
+    "a[href]",
+  ];
+
+  for (const selector of selectors) {
+    const match = Array.from(document.querySelectorAll(selector)).find((element) => (
+      isLikelySearchResultLink(element)
+    ));
+    if (match) {
+      return match;
+    }
+  }
+
+  return null;
+}
+
+function isLikelySearchResultLink(element) {
+  if (!element || element.closest(`#${ROOT_ID}`) || !isVisibleElement(element)) {
+    return false;
+  }
+
+  const href = element.href || element.getAttribute("href") || "";
+  if (!href || href.startsWith("#") || /^javascript:/i.test(href)) {
+    return false;
+  }
+
+  const label = normalizeIntentText(getElementLabel(element));
+  const rect = element.getBoundingClientRect();
+  if (rect.top < 80 || rect.width < 30 || rect.height < 18) {
+    return false;
+  }
+
+  const blocked = /(privacy|terms|login|sign in|signup|register|help|settings|notifications|messages|profile|account|menu|home|หน้าแรก|เข้าสู่ระบบ|สมัคร|แจ้งเตือน|ข้อความ)/i;
+  if (blocked.test(label) || blocked.test(href)) {
+    return false;
+  }
+
+  if (/(^|\.)youtube\.com$/i.test(location.hostname)) {
+    return isYouTubePlayableHref(href);
+  }
+
+  return label.length >= 2 || element.querySelector("img, picture, video");
+}
+
+function isYouTubePlayableHref(href) {
+  const value = String(href || "");
+  if (!value.includes("watch?v=")) {
+    return false;
+  }
+  return !/(list=|\/shorts\/|channel\/|@|playlist)/i.test(value);
 }
 
 function fillElement(element, value) {
@@ -3435,6 +4027,16 @@ function describeAction(action) {
   if (action.type === "extract_page") {
     return "อ่านข้อความที่เห็นบนหน้าเว็บ";
   }
+  if (action.type === "open_tab") return `เปิดแท็บใหม่ ${action.url || ""}`;
+  if (action.type === "close_tab") return "ปิดแท็บ";
+  if (action.type === "switch_tab") return `สลับไปแท็บ ${action.tabId || ""}`;
+  if (action.type === "reload_tab") return "โหลดแท็บใหม่";
+  if (action.type === "media_play") return "เล่นสื่อ";
+  if (action.type === "media_pause") return "หยุดสื่อชั่วคราว";
+  if (action.type === "media_mute") return "ปิดเสียงสื่อ";
+  if (action.type === "media_unmute") return "เปิดเสียงสื่อ";
+  if (action.type === "media_volume") return `ปรับระดับเสียงเป็น ${Math.round(Number(action.volume ?? action.value ?? 1) * 100)}%`;
+  if (action.type === "media_seek") return `เลื่อนไปวินาทีที่ ${Number(action.seconds ?? action.value ?? 0)}`;
   return action.type || "Unknown action";
 }
 
@@ -3446,6 +4048,18 @@ function formatActionResults(results) {
 
   const lines = results.map((result) => {
     if (result.type === "navigate_to_url") {
+      if (result.mapQuery) {
+        return `เปิด Google Maps หา "${result.mapQuery}" ให้แล้วค่ะ ถ้าเบราว์เซอร์ขอตำแหน่งให้กดอนุญาต แล้ว Maps จะเรียงที่ใกล้ที่สุดให้ก่อนค่ะ`;
+      }
+      if (result.searchQuery) {
+        const label = getSearchPlatformLabel(result.searchPlatform);
+        const suffix = result.autoPlayFirst && result.searchPlatform === "youtube"
+          ? " กำลังรอ YouTube โหลด แล้วจะกดผลลัพธ์แรกให้ค่ะ"
+          : result.autoClickFirstResult
+            ? " กำลังรอผลลัพธ์โหลด แล้วจะกดอันแรกให้ค่ะ"
+            : "";
+        return `ค้นหา "${result.searchQuery}" ใน ${label} ให้แล้วค่ะ${suffix}`;
+      }
       return `เปิดเว็บเรียบร้อยค่ะ: ${formatDisplayUrl(result.url)}`;
     }
     if (result.type === "click_text" || result.type === "click_selector") {
@@ -3455,10 +4069,16 @@ function formatActionResults(results) {
       return "กรอกข้อมูลให้แล้วค่ะ";
     }
     if (result.type === "press") {
+      if (result.autoClickFirstResult && result.searchQuery) {
+        return `ค้นหา "${result.searchQuery}" แล้วค่ะ กำลังรอผลลัพธ์โหลด แล้วจะกดอันแรกให้`;
+      }
       return `กด ${result.key || "Enter"} ให้แล้วค่ะ`;
     }
     if (result.type === "scroll") {
       return `เลื่อนหน้า${result.direction === "up" ? "ขึ้น" : "ลง"}ให้แล้วค่ะ`;
+    }
+    if (result.type?.startsWith("media_") || ["open_tab", "close_tab", "switch_tab", "reload_tab"].includes(result.type)) {
+      return `${result.action}แล้วค่ะ`;
     }
     const output = result.output ? `\n${result.output}` : "";
     return `ทำเสร็จแล้วค่ะ: ${result.action}${output}`;
@@ -4048,6 +4668,18 @@ function normalizeUrl(value) {
   };
 
   return known[compact] || `https://www.google.com/search?q=${encodeURIComponent(text)}`;
+}
+
+function isGoogleSearchFallback(url, target) {
+  try {
+    const parsed = new URL(url);
+    const query = parsed.searchParams.get("q") || "";
+    return /(^|\.)google\.com$/i.test(parsed.hostname)
+      && parsed.pathname.startsWith("/search")
+      && query === String(target || "").trim();
+  } catch {
+    return false;
+  }
 }
 
 function formatDisplayUrl(value) {

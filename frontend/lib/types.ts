@@ -22,6 +22,43 @@ export type AIOSResult = {
   error?: string | null;
   checkpoint_id?: string | null;
   context: Record<string, unknown>;
+  intent?: Record<string, unknown> | null;
+  actions?: Array<{
+    type?: string;
+    input?: Record<string, unknown>;
+    [key: string]: unknown;
+  }>;
+  learning?: {
+    occurrences?: number;
+    should_suggest?: boolean;
+    message?: string | null;
+  } | null;
+  verification?: {
+    passed?: boolean;
+    requires_review?: boolean;
+    checks?: Array<{ name: string; passed: boolean }>;
+  } | null;
+  intelligence?: {
+    route?: { provider?: string; model?: string; profile?: string; reason?: string };
+    retrieval?: { memories?: unknown[]; entities?: unknown[] };
+    plan?: Array<{ step: number; action: string; requires_approval?: boolean; status?: string }>;
+    confidence?: number;
+    needs_clarification?: boolean;
+  } | null;
+};
+
+export type ExecutionTraceStep = {
+  id: string;
+  label: string;
+  detail?: string;
+  status: "running" | "success" | "failed";
+};
+
+export type ExecutionTrace = {
+  startedAt: string;
+  durationMs?: number;
+  status: "running" | "success" | "failed";
+  steps: ExecutionTraceStep[];
 };
 
 export type DashboardStatus = {
@@ -58,17 +95,6 @@ export type DashboardTools = {
 export type MemoryMessage = {
   role: string;
   content: string;
-};
-
-export type AuthUser = {
-  id: number;
-  email: string;
-  name: string;
-};
-
-export type AuthResponse = {
-  token: string;
-  user: AuthUser;
 };
 
 export type LongTermMemory = {
@@ -166,6 +192,18 @@ export type ChatMessage = {
   id: string;
   role: "system" | "user" | "assistant";
   content: string;
+  createdAt?: string;
+  trace?: ExecutionTrace;
+};
+
+export type ApprovalItem = {
+  id: string;
+  title: string;
+  description: string;
+  actions: Array<{ type?: string; input?: Record<string, unknown> }>;
+  source: string;
+  status: "pending" | "approved" | "rejected";
+  results?: ExecutorResult[];
 };
 
 export type ChatSessionSummary = {
@@ -218,6 +256,14 @@ export type RuntimeModelHealthResponse = {
   recommended_profile: string;
   capabilities: string[];
   vision_ready: boolean;
+};
+
+export type RuntimeDiagnostics = {
+  ok: boolean;
+  summary: string;
+  configured_providers: string[];
+  tool_count: number;
+  recommendations: string[];
 };
 
 export type DesktopStateResponse = {

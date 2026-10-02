@@ -5,11 +5,18 @@ from pydantic import BaseModel, Field
 
 IntentType = Literal[
     "open_url",
+    "browser_search",
     "browser_analyze",
+    "browser_control",
+    "biometric_enroll",
     "desktop_app",
+    "medical_reference",
+    "spreadsheet_edit",
+    "coding_task",
     "voice_command",
     "vision_command",
     "remember",
+    "time_query",
     "question",
     "unknown",
 ]

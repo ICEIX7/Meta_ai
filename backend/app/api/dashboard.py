@@ -1,6 +1,7 @@
 import app.tools  # noqa: F401
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from app.config.settings import settings
 from app.memory.service import memory_service
@@ -13,6 +14,11 @@ from app.schemas.dashboard import PlannerPreviewRequest
 from app.tools.registry import tool_registry
 
 router = APIRouter()
+
+
+class MemoryUpdateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=10_000)
+    tags: list[str] | None = None
 
 
 @router.get(
@@ -65,6 +71,21 @@ async def dashboard_memory():
         "recent": memory_service.recent(),
         "long_term": memory_service.long_term(),
     }
+
+
+@router.patch("/memory/{memory_id}")
+async def dashboard_update_memory(memory_id: int, data: MemoryUpdateRequest):
+    memory = memory_service.update_long_term(memory_id, data.content, data.tags)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return memory
+
+
+@router.delete("/memory/{memory_id}")
+async def dashboard_delete_memory(memory_id: int):
+    if not memory_service.delete_long_term(memory_id):
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return {"ok": True, "id": memory_id}
 
 
 @router.get(

@@ -1,4 +1,7 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+import base64
+import binascii
+from app.config.settings import settings
 from fastapi import HTTPException
 
 from app.ai_os.models import AIOSResult
@@ -13,9 +16,164 @@ from app.runtime.models import RuntimeProfileSelectRequest
 from app.runtime.models import VisionAnalyzeRequest
 from app.runtime.models import VisionAnalyzeResponse
 from app.runtime.models import VoiceCommandRequest
+from app.runtime.models import WorkflowCreateRequest
+from app.runtime.models import WorkflowRunRequest
+from app.runtime.models import KnowledgeEntityRequest
+from app.runtime.models import KnowledgeEdgeRequest
+from app.runtime.models import BrowserObservationRequest
+from app.runtime.models import ContextPayload
+from app.runtime.models import SandboxPreviewRequest
+from app.runtime.models import CouncilRequest
+from app.runtime.models import HandoffRequest
 from app.runtime.service import runtime_service
+from app.runtime.intelligence import intelligence_store
+from app.ai_os.service import ai_os_service
+from app.evaluation import evaluation_service
+from app.runtime.advanced import advanced_runtime_service
+from app.multi_agent import AgentTask, multi_agent_orchestrator
+from app.permissions import audit_log
+from app.privacy import privacy_service
+from app.voice import asr_service
 
 router = APIRouter()
+
+
+@router.post("/voice/transcribe")
+async def runtime_voice_transcribe(request: Request):
+    content_type = request.headers.get("content-type", "audio/wav").split(";", 1)[0]
+    if content_type == "application/json":
+        payload = await request.json()
+        try:
+            audio = base64.b64decode(str(payload.get("audio_base64") or ""), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid base64 audio") from exc
+        content_type = str(payload.get("content_type") or "audio/wav")
+    else:
+        audio = await request.body()
+    if not audio or len(audio) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Audio must be between 1 byte and 12 MB")
+    try:
+        return await asr_service.transcribe(audio, content_type)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"ASR unavailable: {exc}") from exc
+
+
+@router.get("/workflows")
+async def runtime_workflows():
+    return {"workflows": intelligence_store.workflows()}
+
+
+@router.post("/workflows")
+async def runtime_create_workflow(data: WorkflowCreateRequest):
+    if not data.name.strip() or not data.steps:
+        raise HTTPException(status_code=400, detail="Workflow needs a name and at least one step")
+    return intelligence_store.save_workflow(data.name.strip(), data.steps, data.trigger)
+
+
+@router.post("/workflows/{workflow_id}/run")
+async def runtime_run_workflow(workflow_id: str, data: WorkflowRunRequest):
+    if not data.approved:
+        raise HTTPException(status_code=403, detail="Workflow execution requires explicit approval")
+    workflow = next((item for item in intelligence_store.workflows() if item["id"] == workflow_id), None)
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    results = []
+    for step in workflow["steps"]:
+        command = str(step.get("command") or "").strip()
+        if not command:
+            continue
+        result = await ai_os_service.run_text(command, checkpoint=True, source="workflow")
+        results.append(result.model_dump(mode="json"))
+        if not result.ok:
+            break
+    return {"workflow_id": workflow_id, "ok": bool(results) and all(item["ok"] for item in results), "results": results}
+
+
+@router.get("/evaluation")
+async def runtime_evaluation():
+    return evaluation_service.run()
+
+
+@router.get("/timeline")
+async def runtime_timeline(query: str = "", limit: int = 100):
+    return {"events": intelligence_store.timeline(min(max(limit, 1), 500), query)}
+
+
+@router.post("/attention")
+async def runtime_attention(data: ContextPayload):
+    return advanced_runtime_service.attention_policy(data.context)
+
+
+@router.post("/proactive")
+async def runtime_proactive(data: ContextPayload):
+    return advanced_runtime_service.proactive(data.context)
+
+
+@router.get("/diagnostics")
+async def runtime_diagnostics():
+    return advanced_runtime_service.diagnostics()
+
+
+@router.get("/audit")
+async def runtime_audit(limit: int = 100):
+    events = audit_log.events()[-min(max(limit, 1), 500):]
+    return {"events": [privacy_service.redact(event.model_dump(mode="json")) for event in reversed(events)]}
+
+
+@router.post("/sandbox/preview")
+async def runtime_sandbox_preview(data: SandboxPreviewRequest):
+    return advanced_runtime_service.sandbox_preview(data.goal, data.actions)
+
+
+@router.post("/handoff")
+async def runtime_handoff(data: HandoffRequest):
+    return advanced_runtime_service.handoff(data.state)
+
+
+@router.post("/council")
+async def runtime_council(data: CouncilRequest):
+    prompts = data.prompts or [
+        f"Act as a planner. Propose a safe plan for: {data.goal}",
+        f"Act as a researcher. Identify evidence and uncertainty for: {data.goal}",
+        f"Act as a critic. Identify risks and missing checks for: {data.goal}",
+    ]
+    tasks = [AgentTask(title=f"council-{index + 1}", prompt=prompt) for index, prompt in enumerate(prompts[:4])]
+    return await multi_agent_orchestrator.run(data.goal, tasks, verify=True)
+
+
+@router.get("/knowledge")
+async def runtime_knowledge(query: str = ""):
+    return intelligence_store.graph(query)
+
+
+@router.post("/knowledge/entities")
+async def runtime_knowledge_entity(data: KnowledgeEntityRequest):
+    return intelligence_store.upsert_entity(data.name, data.kind, data.properties)
+
+
+@router.post("/knowledge/edges")
+async def runtime_knowledge_edge(data: KnowledgeEdgeRequest):
+    return intelligence_store.link(data.source_id, data.relation, data.target_id, data.properties)
+
+
+@router.post("/browser/observe")
+async def runtime_browser_observe(data: BrowserObservationRequest):
+    text = data.text.lower()
+    goal_terms = [word for word in data.goal.lower().split() if len(word) > 2]
+    matched = [word for word in goal_terms if word in text or word in data.title.lower()]
+    step_count = len(data.actions_taken)
+    done = bool(goal_terms) and len(matched) >= max(1, len(goal_terms) // 2)
+    if done:
+        next_action = None
+        reason = "The page contains enough evidence for the requested goal."
+    elif step_count >= data.max_steps:
+        next_action = None
+        reason = "Step limit reached; human review is required."
+    else:
+        next_action = {"type": "browser.extract_page", "input": {"url": data.url}}
+        reason = "More page evidence is needed before declaring success."
+    return {"done": done, "verified": done, "matched_terms": matched, "next_action": next_action,
+            "reason": reason, "step": step_count, "max_steps": data.max_steps}
 
 
 @router.get(
@@ -126,6 +284,7 @@ async def runtime_vision_analyze(
             data.image_data,
             data.gesture_hint,
             data.source,
+            local_only=data.local_only,
         )
     except Exception as exc:
         return VisionAnalyzeResponse(

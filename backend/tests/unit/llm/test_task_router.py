@@ -37,6 +37,18 @@ def test_apply_task_profile_routes_navigation_to_fast(monkeypatch):
     assert settings.ollama_model == "qwen2.5:3b"
 
 
+def test_apply_task_profile_routes_voice_to_fast(monkeypatch):
+    monkeypatch.setattr(settings, "fast_provider", "ollama")
+    monkeypatch.setattr(settings, "ollama_fast_model", "qwen2.5:3b")
+    monkeypatch.setattr(settings, "llm_profile", "custom")
+    monkeypatch.setattr(settings, "llm_provider", "ollama")
+
+    profile = apply_task_profile("voice_command", "วันนี้อากาศเป็นยังไง")
+
+    assert profile == "fast"
+    assert settings.ollama_model == "qwen2.5:3b"
+
+
 def test_apply_task_profile_keeps_gemini_pro_for_analysis(monkeypatch):
     monkeypatch.setattr(settings, "gemini_api_key", "test-key")
     monkeypatch.setattr(settings, "gemini_model", "gemini-2.5-flash")

@@ -4,10 +4,26 @@ NIVA is a local AI command workspace for controlling browser tabs, desktop apps,
 
 The design direction is **private local AI first**: calm green-white UI, explicit approval before risky actions, local memory, and model routing that can start with Ollama but expand to OpenAI, Gemini, Typhoon, and OpenAI-compatible gateways.
 
+NIVA's conversation layer uses a lively female Thai persona. It mirrors the user's energy, can banter or tease gently when appropriate, stays calm for serious topics, and keeps internal model guidance out of visible chat history so conversations remain natural and continuous.
+
+## Remodel Target
+
+NIVA is now being shaped as a Mac-resident AI, not only a dashboard. The intended experience is: call NIVA by voice, speak naturally, let it answer with a female Thai voice, and let it operate the browser, desktop apps, music sites, files, Excel, and web references through visible approvals.
+
+The current implementation already has the shared contract for this direction:
+
+- deterministic intent routing before LLM calls for website opening, search, music, desktop app, image, memory, medical-reference, and spreadsheet commands
+- browser actions executed by the extension because it can see and control the active page DOM
+- desktop actions routed through backend/Electron permission layers
+- model profiles for fast local commands, smart reasoning, pro cloud reasoning, and vision-capable routes
+- local memory/chat state for preserving preferences and returning to previous conversations
+
+See [docs/niva-remodel-blueprint.md](docs/niva-remodel-blueprint.md) for the product/runtime blueprint.
+
 ## Current Status
 
 - **Backend:** FastAPI AI-OS service with planner, executor, tools, intent routing, memory, checkpoints, permissions, monitoring, model routing, and runtime APIs.
-- **Web dashboard:** Next.js dashboard for chat, control center, planner, task graph, tools, memory, model settings, uploads, voice input, and voice replies.
+- **Desktop renderer:** Next.js static interface bundled inside Electron for chat, control, planning, activity, skills, memory, model settings, uploads, and voice.
 - **Launch Center:** product-readiness page for setup, reliability, model capability, vision readiness, memory, approval safety, browser automation, and desktop bridge status.
 - **Browser extension:** Floating popup for normal web pages. It reads active page context, accepts text/voice/upload commands, proposes web actions, and asks approval before running page automation.
 - **Desktop app:** Electron shell that loads the dashboard and exposes a safe desktop bridge for backend status, model switching, and external URL opening.
@@ -31,7 +47,19 @@ The design direction is **private local AI first**: calm green-white UI, explici
 | Browser Extension | Active | page-aware popup, voice, upload, local settings, web automation approval |
 | Desktop App | Active scaffold | Electron shell ready for deeper native capture/control |
 
-## Start
+## Start (Desktop-first)
+
+For normal use, NIVA does not need a browser dashboard or port 3000. The desktop app builds and loads its UI from local files and starts the backend when needed:
+
+```bash
+cd desktop/niva-desktop
+npm install
+npm start
+```
+
+For fully offline chat, start Ollama or keep the Ollama desktop service running. Cloud providers remain optional; when a configured cloud provider is unavailable or out of quota, NIVA automatically falls back to the configured local Ollama model.
+
+## Development Servers
 
 Backend:
 
@@ -53,7 +81,7 @@ Open:
 http://localhost:3000
 ```
 
-The frontend calls the backend through `/backend/*`. To override:
+The development renderer calls the local backend directly. To override:
 
 ```bash
 NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:8000 npm run dev -- --port 3000
@@ -64,9 +92,11 @@ NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:8000 npm run dev -- --port 3000
 Create or edit `backend/.env`:
 
 ```env
-llm_provider=ollama
+llm_provider=typhoon
 llm_profile=fast
 llm_timeout_seconds=20
+offline_fallback_enabled=true
+offline_fallback_provider=ollama
 
 ollama_base_url=http://127.0.0.1:11434
 ollama_model=qwen3:8b
@@ -91,8 +121,8 @@ compatible_base_url=https://openrouter.ai/api/v1
 compatible_model=openai/gpt-oss-20b
 compatible_provider_name=OpenRouter
 
-fast_provider=ollama
-smart_provider=ollama
+fast_provider=typhoon
+smart_provider=typhoon
 
 memory_db_path=data/niva_memory.sqlite3
 ```
@@ -159,7 +189,7 @@ FastAPI service and core AI-OS brain.
 
 - `app/main.py`: creates the FastAPI app and mounts API routers.
 - `app/config/settings.py`: reads `.env`; controls active provider, model profile, API keys, compatible gateway, Typhoon, and memory DB path.
-- `app/api/`: HTTP endpoints for chat, AI-OS commands, dashboard data, auth, approvals, health, and runtime model/vision/desktop APIs.
+- `app/api/`: local HTTP endpoints for chat, AI-OS commands, dashboard data, approvals, health, and runtime model/vision/desktop APIs.
 - `app/ai_os/service.py`: main command orchestrator. It snapshots context, routes intent, handles deterministic actions, calls the agent, creates checkpoints, and returns `AIOSResult`.
 - `app/intent/router.py`: command intent engine. It detects open URL, browser analysis, desktop app commands, explicit memory, and vision/file requests before the LLM.
 - `app/llm/task_router.py`: capability-aware profile router. It chooses fast/smart model profiles by task type and reports model capabilities.
@@ -179,14 +209,14 @@ FastAPI service and core AI-OS brain.
 
 ### `frontend/`
 
-Next.js product dashboard.
+Next.js renderer source shared by the NIVA desktop app. It can still run in a browser during development, but it is no longer required as the primary product surface.
 
 - `app/`: Next.js route shell.
 - `components/dashboard/`: dashboard app shell, sidebar, chat, control center, planner, task graph, tools, memory, and settings panels.
 - `components/dashboard/panels/ChatPanel.tsx`: main chat surface. Handles enter-to-send, uploads, local browser open actions, voice input, voice replies, model dropdown, checkpoint toggle, and chat history display.
 - `components/dashboard/panels/ControlCenterPanel.tsx`: runtime control surface for model routes, desktop app open/close, voice command test, and camera gesture layer.
 - `components/dashboard/panels/SettingsPanel.tsx`: model/provider dropdown configuration.
-- `lib/`: API client, types, auth helpers, and utility functions.
+- `lib/`: local backend client, runtime selection, state, types, and utility functions.
 - `styles/` and `app/globals.css`: NIVA green-white visual system, animations, responsive dashboard layout.
 
 ### `extension/ai-os-browser/`
@@ -236,7 +266,24 @@ The extension cannot run on restricted browser pages such as `chrome://`, extens
 
 ## Voice
 
-Voice input uses the browser Web Speech API.
+The Mac app now supports a persistent wake-listening mode:
+
+- Press **Voice** once, then call **“นีว่า”** or **“Hey NIVA”** before the command. Saying the wake word by itself opens a 12-second follow-up window.
+- Press **Voice** again to stop listening. NIVA suppresses recognition while her own synthesized reply is playing, so the reply does not become a new command.
+- Closing the Mac window hides it instead of quitting. NIVA remains in the menu bar, keeps the local backend alive, and can be reopened with `Command+Shift+Space`.
+- Choosing **Quit NIVA** from the menu bar or force-quitting ends microphone access and the backend process.
+
+Speech recognition currently uses Chromium/macOS Web Speech support. Ollama chat and local vision can work offline, but fully offline speech-to-text is not guaranteed until a bundled local Whisper runtime is added. The current UI must not claim 100% offline voice support.
+
+## Camera Awareness
+
+- Say **“นีว่า เปิดกล้อง”** or use the camera button in the composer to start awareness; say **“นีว่า ปิดกล้อง”** to stop it.
+- The camera samples a reduced frame every 20 seconds and asks an installed local Ollama vision model for a short activity/context description.
+- Continuous awareness is local-only by design. It does not fall back to Gemini or OpenAI and does not retain raw frames.
+- Only the latest text summary is kept in local storage and supplied as optional context to the next conversation. Turning camera awareness off deletes that summary.
+- NIVA is instructed not to infer identity, health, emotion, or sensitive traits from camera context.
+
+Voice input on the browser-extension surface still uses the browser Web Speech API.
 
 - In the web dashboard and extension, press **Voice**, speak Thai or English, and NIVA auto-sends the transcript when speech recognition returns a final result.
 - Voice reply can be toggled on/off. It uses browser speech synthesis and selects a natural Thai/English voice when the OS/browser provides one.
@@ -381,6 +428,19 @@ npm run build
 - Expanded provider setup for Typhoon and OpenAI-compatible gateways.
 - Improved model dropdowns across dashboard/extension/desktop bridge.
 - Added voice reply toggles and speech synthesis behavior.
+- Added persistent Mac wake listening, menu-bar/background lifecycle, microphone/camera permission handling, and `Command+Shift+Space` reopen shortcut.
+- Added privacy-preserving local camera awareness and per-chat conversation context for more coherent voice replies.
+- Added persistent reminders, macOS battery alerts, background speech events, and opt-in presence greetings.
+- Added browser tab controls plus page media play, pause, mute, volume, and seek actions.
+- Added a `research` tool for public-page reading/summarization and YouTube ranking by verified view count when `YOUTUBE_API_KEY` is configured.
+
+## Awareness And Research Setup
+
+- Reminder examples: `เตือนฉันอีก 20 นาทีให้ปิดเตา` and `เตือนให้ประชุมเวลา 14:30`.
+- Battery alerts fire once at 20%, 10%, and 5% while unplugged, then reset after charging begins.
+- Presence greetings require Camera Awareness to be enabled. Frames are analyzed using the configured vision provider; only the latest text description is retained by the renderer.
+- Set `YOUTUBE_API_KEY` in `backend/.env` to let `research.youtube_search` verify and rank view counts through the YouTube Data API. Without it, NIVA returns a normal YouTube search URL and marks the result unverified.
+- Browser media commands include `เล่นคลิป`, `พักคลิป`, `ปิดเสียง`, `เปิดเสียง`, and `เสียง 30%`.
 
 ## Safety Rule
 

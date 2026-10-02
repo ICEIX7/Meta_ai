@@ -16,6 +16,10 @@ class EchoTool:
         return arguments
 
 
+class CodingEchoTool(EchoTool):
+    name = "coding"
+
+
 @pytest.mark.asyncio
 async def test_dispatcher_injects_action_suffix():
     registry = ToolRegistry()
@@ -56,3 +60,17 @@ async def test_dispatcher_keeps_explicit_action():
 
     assert result.status == ExecutorStatus.SUCCESS
     assert result.output == "{'action': 'active_tab'}"
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_maps_bare_coding_action_to_coding_tool():
+    registry = ToolRegistry()
+    registry.register(CodingEchoTool())
+
+    dispatcher = ExecutorDispatcher()
+    dispatcher.tool_registry = registry
+
+    result = await dispatcher.dispatch(Action(type="write", input={"path": "README.md"}))
+
+    assert result.status == ExecutorStatus.SUCCESS
+    assert result.output == "{'path': 'README.md', 'action': 'write'}"

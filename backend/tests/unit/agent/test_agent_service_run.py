@@ -8,6 +8,8 @@ from app.context.models import DesktopState
 from app.context.models import TerminalState
 from app.context.models import VSCodeState
 from app.executor.models import ExecutorResult, ExecutorStatus
+from app.memory.service import memory_service
+from app.memory.models import MemoryMessage
 from app.planner.models import Action, Plan, Task
 
 
@@ -101,6 +103,8 @@ async def test_agent_run_falls_back_to_ask_for_plain_response_plan(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_agent_ask_answers_without_planning(monkeypatch):
+    memory_service.clear()
+
     async def fail_plan(user: str):
         raise AssertionError("ask should not call planner")
 
@@ -124,6 +128,87 @@ async def test_agent_ask_answers_without_planning(monkeypatch):
     result = await AgentService().ask("hello")
 
     assert result == "hi"
+    memory_service.clear()
+
+
+@pytest.mark.asyncio
+async def test_agent_guidance_is_system_context_and_memory_stays_clean(monkeypatch):
+    memory_service.clear()
+    captured_messages = []
+
+    async def fake_snapshot():
+        return AIContext(
+            desktop=DesktopState(),
+            browser=BrowserState(),
+            vscode=VSCodeState(),
+            terminal=TerminalState(),
+            memory=[],
+        )
+
+    async def fake_chat(messages):
+        captured_messages.append(messages)
+        return "ได้เลยค่ะ"
+
+    monkeypatch.setattr(agent_module.context_manager, "snapshot", fake_snapshot)
+    monkeypatch.setattr(agent_module.llm_service, "chat", fake_chat)
+
+    await AgentService().ask_with_guidance(
+        "แซวเราได้ไหม",
+        "Banter gently when appropriate.",
+    )
+    await AgentService().ask("เอาสิ")
+
+    first_messages = captured_messages[0]
+    assert first_messages[-1] == {"role": "user", "content": "แซวเราได้ไหม"}
+    assert any(
+        message["role"] == "system"
+        and message["content"] == "Banter gently when appropriate."
+        for message in first_messages
+    )
+
+    second_messages = captured_messages[1]
+    history_message = next(
+        message
+        for message in second_messages
+        if message["role"] == "system" and "User: แซวเราได้ไหม" in message["content"]
+    )
+    assert "Banter gently" not in history_message["content"]
+    assert second_messages[-1] == {"role": "user", "content": "เอาสิ"}
+
+    memory_service.clear()
+
+
+@pytest.mark.asyncio
+async def test_request_scoped_history_does_not_include_global_chat(monkeypatch):
+    memory_service.clear()
+    memory_service.add_user("หัวข้อเก่าที่ไม่เกี่ยวข้อง")
+    captured_messages = []
+
+    async def fake_snapshot():
+        return AIContext(
+            desktop=DesktopState(),
+            browser=BrowserState(),
+            vscode=VSCodeState(),
+            terminal=TerminalState(),
+            memory=[],
+        )
+
+    async def fake_chat(messages):
+        captured_messages.extend(messages)
+        return "คำตอบใหม่ค่ะ"
+
+    monkeypatch.setattr(agent_module.context_manager, "snapshot", fake_snapshot)
+    monkeypatch.setattr(agent_module.llm_service, "chat", fake_chat)
+
+    await AgentService().ask_with_guidance(
+        "คำถามใหม่",
+        history=[MemoryMessage(role="user", content="บริบทเฉพาะแชท")],
+    )
+
+    rendered = "\n".join(message["content"] for message in captured_messages)
+    assert "บริบทเฉพาะแชท" in rendered
+    assert "หัวข้อเก่าที่ไม่เกี่ยวข้อง" not in rendered
+    memory_service.clear()
 
 
 @pytest.mark.asyncio

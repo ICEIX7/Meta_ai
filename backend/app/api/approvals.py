@@ -5,6 +5,8 @@ from app.approvals import approval_service
 from app.approvals.models import ApprovalCreateRequest
 from app.approvals.models import ApprovalDecisionRequest
 from app.approvals.models import ApprovalItem
+from app.executor.dispatcher import executor_dispatcher
+from app.planner.models import Action
 
 router = APIRouter()
 
@@ -38,6 +40,16 @@ async def decide_approval(
     data: ApprovalDecisionRequest,
 ):
     try:
-        return approval_service.decide(approval_id, data.approved)
+        item = approval_service.decide(approval_id, data.approved)
+        if data.approved:
+            item.results = []
+            for raw_action in item.actions:
+                payload = dict(raw_action)
+                payload["input"] = {**dict(payload.get("input") or {}), "approved": True}
+                result = await executor_dispatcher.dispatch(Action.model_validate(payload))
+                item.results.append(result.model_dump(mode="json"))
+                if result.status.value == "failed":
+                    break
+        return item
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -17,4 +17,99 @@ contextBridge.exposeInMainWorld("nivaDesktop", {
   listApprovals: () => ipcRenderer.invoke("niva:list-approvals"),
   decideApproval: (payload) => ipcRenderer.invoke("niva:decide-approval", payload),
   openExternal: (url) => ipcRenderer.invoke("niva:open-external", url),
+  browserAction: (payload) => ipcRenderer.invoke("niva:browser-action", payload),
+  desktopAction: (payload) => ipcRenderer.invoke("niva:desktop-action", payload),
+  getSocialNotifications: () => ipcRenderer.invoke("niva:get-social-notifications"),
+  setSocialNotifications: (enabled) => ipcRenderer.invoke("niva:set-social-notifications", enabled),
+  setPrivacyShield: (enabled) => ipcRenderer.invoke("niva:set-privacy-shield", enabled),
+  speak: (payload) => ipcRenderer.invoke("niva:speak", payload),
+  setSpeechMuted: (muted) => ipcRenderer.invoke("niva:set-speech-muted", muted),
+  stopSpeaking: () => ipcRenderer.invoke("niva:stop-speaking"),
+  voiceDiagnostic: (payload) => ipcRenderer.invoke("niva:voice-diagnostic", payload),
+  batteryStatus: () => ipcRenderer.invoke("niva:battery-status"),
+  suppressFullChargeNag: () => ipcRenderer.invoke("niva:suppress-full-charge-nag"),
+  setLowPowerMode: (enabled) => ipcRenderer.invoke("niva:set-low-power-mode", enabled),
+  listReminders: () => ipcRenderer.invoke("niva:list-reminders"),
+  createReminder: (payload) => ipcRenderer.invoke("niva:create-reminder", payload),
+  cancelReminder: (id) => ipcRenderer.invoke("niva:cancel-reminder", id),
+  reportPresence: (payload) => ipcRenderer.invoke("niva:report-presence", payload),
+  getDoNotDisturb: () => ipcRenderer.invoke("niva:get-dnd"),
+  setDoNotDisturb: (enabled) => ipcRenderer.invoke("niva:set-dnd", enabled),
+  listBiometrics: () => ipcRenderer.invoke("niva:biometric-list"),
+  enrollBiometric: (payload) => ipcRenderer.invoke("niva:biometric-enroll", payload),
+  matchBiometric: (payload) => ipcRenderer.invoke("niva:biometric-match", payload),
+  clearBiometrics: () => ipcRenderer.invoke("niva:biometric-clear"),
+  desktopContext: () => ipcRenderer.invoke("niva:desktop-context"),
+  routineStatus: () => ipcRenderer.invoke("niva:routine-status"),
+  listDailyPlans: () => ipcRenderer.invoke("niva:list-daily-plans"),
+  createDailyPlan: (payload) => ipcRenderer.invoke("niva:create-daily-plan", payload),
+  morningBriefing: () => ipcRenderer.invoke("niva:morning-briefing"),
+  environmentalStatus: () => ipcRenderer.invoke("niva:environmental-status"),
+  approximateEnvironmentalLocation: () => ipcRenderer.invoke("niva:approximate-environmental-location"),
+  updateEnvironmentalLocation: (payload) => ipcRenderer.invoke("niva:update-environmental-location", payload),
+  checkEnvironmentalAlerts: (payload) => ipcRenderer.invoke("niva:check-environmental-alerts", payload),
+  setEnvironmentalAlerts: (enabled) => ipcRenderer.invoke("niva:set-environmental-alerts", enabled),
+  confirmMicrophoneDisable: () => ipcRenderer.invoke("niva:confirm-microphone-disable"),
+  onBackgroundAssistantChanged: (callback) => {
+    const listener = (_event, enabled) => callback(Boolean(enabled));
+    ipcRenderer.on("niva:background-assistant-changed", listener);
+    return () => ipcRenderer.removeListener("niva:background-assistant-changed", listener);
+  },
+  onSpeak: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:speak", listener);
+    return () => ipcRenderer.removeListener("niva:speak", listener);
+  },
+  onStopSpeaking: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("niva:stop-speak", listener);
+    return () => ipcRenderer.removeListener("niva:stop-speak", listener);
+  },
+  onSpeechState: (callback) => {
+    const listener = (_event, payload) => callback(Boolean(payload?.speaking));
+    ipcRenderer.on("niva:speech-state", listener);
+    return () => ipcRenderer.removeListener("niva:speech-state", listener);
+  },
+  onBatteryChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:battery", listener);
+    return () => ipcRenderer.removeListener("niva:battery", listener);
+  },
+  onBatteryAction: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:battery-action", listener);
+    return () => ipcRenderer.removeListener("niva:battery-action", listener);
+  },
+  onLowPowerAuto: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:low-power-auto", listener);
+    return () => ipcRenderer.removeListener("niva:low-power-auto", listener);
+  },
+  onSocialNotification: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:social-notification", listener);
+    return () => ipcRenderer.removeListener("niva:social-notification", listener);
+  },
+  onReminderFired: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:reminder-fired", listener);
+    return () => ipcRenderer.removeListener("niva:reminder-fired", listener);
+  },
+  onEnvironmentalAlert: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:environmental-alert", listener);
+    return () => ipcRenderer.removeListener("niva:environmental-alert", listener);
+  },
+  onDesktopContext: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("niva:desktop-context", listener);
+    return () => ipcRenderer.removeListener("niva:desktop-context", listener);
+  },
+  onDoNotDisturbChanged: (callback) => {
+    const listener = (_event, enabled) => callback(Boolean(enabled));
+    ipcRenderer.on("niva:dnd-changed", listener);
+    return () => ipcRenderer.removeListener("niva:dnd-changed", listener);
+  },
+  requestMediaPermission: (mediaType) => ipcRenderer.invoke("niva:request-media-permission", mediaType),
+  setBackgroundAssistant: (enabled) => ipcRenderer.invoke("niva:set-background-assistant", enabled),
 });

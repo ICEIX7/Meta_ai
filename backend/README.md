@@ -273,7 +273,7 @@ configuration ของระบบใหม่
 Environment ที่เกี่ยวข้อง:
 
 ```text
-llm_provider=ollama
+llm_provider=typhoon
 ollama_base_url=http://127.0.0.1:11434
 ollama_model=qwen3:8b
 ollama_fast_model=qwen2.5:3b
@@ -283,7 +283,7 @@ openai_api_key=
 openai_model=gpt-5
 gemini_api_key=
 gemini_model=gemini-2.5-flash
-gemini_flash_model=gemini-2.5-flash
+gemini_flash_model=gemini-3.5-flash-lite
 gemini_pro_model=gemini-2.5-pro
 ```
 
@@ -693,7 +693,7 @@ openai_model=gpt-5
 llm_provider=gemini
 gemini_api_key=...
 gemini_model=gemini-2.5-flash
-gemini_flash_model=gemini-2.5-flash
+gemini_flash_model=gemini-3.5-flash-lite
 gemini_pro_model=gemini-2.5-pro
 ```
 

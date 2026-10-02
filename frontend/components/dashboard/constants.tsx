@@ -4,6 +4,7 @@ import {
   GitBranch,
   MessageSquare,
   Play,
+  Settings,
   Sparkles,
   Wrench,
 } from "lucide-react";
@@ -15,11 +16,12 @@ export const quickCommands = [
 ];
 
 export const navSections = [
-  { id: "chat", label: "Chat", icon: MessageSquare },
-  { id: "product", label: "Product", icon: Gauge },
-  { id: "runtime", label: "Control Center", icon: Sparkles },
-  { id: "planner", label: "Planner", icon: Play },
-  { id: "graph", label: "Task Graph", icon: GitBranch },
-  { id: "tools", label: "Tools", icon: Wrench },
+  { id: "chat", label: "Command", icon: MessageSquare },
+  { id: "product", label: "System", icon: Gauge },
+  { id: "runtime", label: "Control", icon: Sparkles },
+  { id: "planner", label: "Plans", icon: Play },
+  { id: "graph", label: "Activity", icon: GitBranch },
+  { id: "tools", label: "Skills", icon: Wrench },
   { id: "memory", label: "Memory", icon: Brain },
+  { id: "settings", label: "Settings", icon: Settings },
 ];

@@ -61,6 +61,7 @@ class MultiAgentOrchestrator:
         self,
         goal: str,
         tasks: list[AgentTask],
+        verify: bool = False,
     ) -> MultiAgentResult:
         results: list[RoutedAgentResult] = []
 
@@ -86,9 +87,28 @@ class MultiAgentOrchestrator:
                     )
                 )
 
+        verification = None
+        if verify and results:
+            verifier_task = AgentTask(
+                title="verify results",
+                prompt=(
+                    f"Verify whether these results satisfy the goal '{goal}'. "
+                    f"Identify unsupported claims or missing work: {results}"
+                ),
+                capability="verification",
+            )
+            try:
+                verifier_name = self.select(verifier_task)
+                _, verifier = self._agents[verifier_name]
+                output = await verifier.run(verifier_task.prompt)
+                verification = RoutedAgentResult(agent=verifier_name, task=verifier_task.title, output=output)
+            except Exception as exc:
+                verification = RoutedAgentResult(agent="verifier", task=verifier_task.title, error=str(exc))
+
         return MultiAgentResult(
             goal=goal,
             results=results,
+            verification=verification,
         )
 
 
@@ -106,6 +126,7 @@ multi_agent_orchestrator.register(
             "terminal",
             "vscode",
             "llm",
+            "verification",
         ],
     ),
     agent_service,

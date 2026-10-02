@@ -1,6 +1,6 @@
 import pytest
 
-from app.api.dashboard import dashboard_memory
+from app.api.dashboard import MemoryUpdateRequest, dashboard_delete_memory, dashboard_memory, dashboard_update_memory
 from app.api.dashboard import dashboard_planner_preview
 from app.api.dashboard import dashboard_readiness
 from app.api.dashboard import dashboard_settings
@@ -26,6 +26,22 @@ async def test_dashboard_tools_returns_registered_tools():
 async def test_dashboard_memory_returns_history_and_long_term():
     memory_service.clear()
     memory_service.clear_long_term()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_memory_can_be_corrected_and_deleted():
+    memory_service.clear_long_term()
+    memory = memory_service.remember("จำข้อมูลผิด", tags=["training"])
+
+    corrected = await dashboard_update_memory(
+        memory.id,
+        MemoryUpdateRequest(content="จำข้อมูลที่แก้แล้ว", tags=["training", "corrected"]),
+    )
+    deleted = await dashboard_delete_memory(memory.id)
+
+    assert corrected.content == "จำข้อมูลที่แก้แล้ว"
+    assert deleted == {"ok": True, "id": memory.id}
+    assert memory_service.long_term() == []
 
     memory_service.add_user("hello")
     memory_service.remember("project detail", tags=["project"])

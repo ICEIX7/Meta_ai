@@ -1,7 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.auth import router as auth_router
 from app.api.ai_os import router as ai_os_router
 from app.api.approvals import router as approvals_router
 from app.api.chat import router as chat_router
@@ -26,12 +25,6 @@ app.add_middleware(
     allow_headers=[
         "*",
     ],
-)
-
-app.include_router(
-    auth_router,
-    prefix="/auth",
-    tags=["Auth"],
 )
 
 app.include_router(

@@ -22,3 +22,6 @@ class AIOSResult(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)
     intent: dict[str, Any] | None = None
     actions: list[dict[str, Any]] = Field(default_factory=list)
+    learning: dict[str, Any] | None = None
+    verification: dict[str, Any] | None = None
+    intelligence: dict[str, Any] | None = None

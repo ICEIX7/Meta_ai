@@ -107,6 +107,33 @@ class MemoryRepository:
         if self._persistent:
             self._execute("DELETE FROM long_term_memory")
 
+    def update_long_term(
+        self,
+        memory_id: int,
+        content: str,
+        tags: list[str] | None = None,
+    ) -> LongTermMemory | None:
+        for index, memory in enumerate(self._long_term):
+            if memory.id != memory_id:
+                continue
+            updated = memory.model_copy(update={
+                "content": content,
+                "tags": memory.tags if tags is None else tags,
+            })
+            self._long_term[index] = updated
+            if self._persistent:
+                self._persist_memory(updated)
+            return updated
+        return None
+
+    def delete_long_term(self, memory_id: int) -> bool:
+        original_count = len(self._long_term)
+        self._long_term = [memory for memory in self._long_term if memory.id != memory_id]
+        deleted = len(self._long_term) != original_count
+        if deleted and self._persistent:
+            self._execute("DELETE FROM long_term_memory WHERE id = ?", (memory_id,))
+        return deleted
+
     def _resolve_db_path(
         self,
         db_path: str | Path | None,

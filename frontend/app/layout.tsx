@@ -3,8 +3,8 @@ import "./globals.css";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 export const metadata: Metadata = {
-  title: "NIVA",
-  description: "NIVA private local AI workspace",
+  title: "NIVA Desktop",
+  description: "Private local AI for this Mac",
 };
 
 export default function RootLayout({
@@ -13,7 +13,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="th">
       <body>
         <TooltipProvider>{children}</TooltipProvider>
       </body>

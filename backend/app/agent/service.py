@@ -6,9 +6,11 @@ from app.executor.service import executor_service
 from app.planner.models import Plan
 from app.planner.models import Task
 from app.memory.service import memory_service
+from app.memory.models import MemoryMessage
 from app.agent.summary import agent_summary
 from app.agent.reflection import agent_reflection
 from app.agent.correction import agent_self_correction
+from app.runtime.intelligence import intelligence_store
 
 
 class AgentService:
@@ -17,15 +19,49 @@ class AgentService:
         self,
         user: str,
     ) -> str:
+        return await self.ask_with_guidance(user)
 
+    async def ask_with_guidance(
+        self,
+        user: str,
+        guidance: str = "",
+        history: list[MemoryMessage] | None = None,
+    ) -> str:
+
+        # A request-scoped history keeps separate UI chats isolated. The global
+        # in-process history is retained only for legacy callers that do not
+        # provide their own conversation.
+        prompt_history = memory_service.recent() if history is None else history
+        relevant = memory_service.relevant(user)
+        if relevant:
+            memory_context = "\n".join(
+                f"- {item.content} (confidence={item.confidence:.2f})"
+                for item in relevant
+            )
+            guidance = "\n".join(filter(None, [
+                guidance,
+                "Relevant long-term memory. Use only when it helps; newer user instructions override it:",
+                memory_context,
+            ]))
+        entities = intelligence_store.relevant_entities(user)
+        if entities:
+            graph_context = "\n".join(
+                f"- {item['name']} [{item['kind']}]: {item['properties']}"
+                for item in entities
+            )
+            guidance = "\n".join(filter(None, [
+                guidance,
+                "Relevant knowledge graph entities. Treat properties as user-maintained context, not verified public facts:",
+                graph_context,
+            ]))
         memory_service.add_user(user)
-        history = memory_service.recent()
         context = await context_manager.snapshot()
         messages = prompt_builder.build(
             context=context,
-            history=history,
+            history=prompt_history,
             tool_results="",
             user=user,
+            guidance=guidance,
         )
 
         response = await llm_service.chat(messages)

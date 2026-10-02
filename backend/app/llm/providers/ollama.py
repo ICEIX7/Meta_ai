@@ -21,6 +21,10 @@ class OllamaProvider(LLMProvider):
                 "messages": messages,
                 "stream": False,
             }
+            if settings.llm_profile == "fast":
+                payload["options"] = {"num_predict": 320, "temperature": 0.2}
+                if "qwen3" in settings.ollama_model.lower():
+                    payload["think"] = False
 
             if format is not None:
                 payload["format"] = format

@@ -30,6 +30,9 @@ class TyphoonProvider(LLMProvider):
             "model": self.model or settings.typhoon_model,
             "messages": messages,
         }
+        if settings.llm_profile == "fast":
+            # Keep fast routing responsive without truncating structured Thai answers.
+            payload.update({"max_tokens": 1400, "temperature": 0.2})
 
         if format is not None:
             payload["response_format"] = {

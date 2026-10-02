@@ -213,7 +213,7 @@ export function ControlCenterPanel({ refresh }: { refresh: () => Promise<void> }
     const model = customModel.trim();
 
     if (!provider || !model) {
-      setStatus("เลือก provider และใส่ชื่อ model ก่อนครับ");
+      setStatus("เลือก provider และใส่ชื่อ model ก่อนค่ะ");
       return;
     }
 

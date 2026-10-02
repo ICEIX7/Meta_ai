@@ -1,4 +1,5 @@
 import httpx
+import re
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
@@ -29,7 +30,7 @@ async def chat(data: ChatRequest):
     except Exception as exc:
         answer = _friendly_llm_error(exc)
 
-    return ChatResponse(response=answer)
+    return ChatResponse(response=_feminize_answer(answer))
 
 
 @router.post(
@@ -50,7 +51,7 @@ async def chat_stream(data: ChatRequest):
         answer = _friendly_llm_error(exc)
 
     return StreamingResponse(
-        streaming_service.stream_text(answer),
+        streaming_service.stream_text(_feminize_answer(answer)),
         media_type="text/plain",
     )
 
@@ -86,3 +87,9 @@ def _friendly_llm_error(exc: Exception) -> str:
         return f"provider ตอบกลับ HTTP {status_code} ค่ะ ลองเช็ก model name, API key, หรือ backend/.env"
 
     return f"นีว่าสะดุดที่ backend ค่ะ รายละเอียด: {exc}"
+
+
+def _feminize_answer(answer: str) -> str:
+    text = re.sub(r"ครับ|คับ", "ค่ะ", str(answer))
+    text = re.sub(r"ค่ะ\s*/\s*ค่ะ", "ค่ะ", text)
+    return re.sub(r"(?:ค่ะ\s*){2,}", "ค่ะ ", text).strip()

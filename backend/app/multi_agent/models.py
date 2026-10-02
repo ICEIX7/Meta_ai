@@ -34,9 +34,11 @@ class RoutedAgentResult(BaseModel):
 class MultiAgentResult(BaseModel):
     goal: str
     results: list[RoutedAgentResult] = Field(default_factory=list)
+    verification: RoutedAgentResult | None = None
 
     @property
     def ok(
         self,
     ) -> bool:
-        return all(result.error is None for result in self.results)
+        verified = self.verification is None or self.verification.error is None
+        return verified and all(result.error is None for result in self.results)

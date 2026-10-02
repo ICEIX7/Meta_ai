@@ -20,13 +20,11 @@ def reset_llm_provider():
     _override_provider = None
 
 
-def get_llm_provider():
+def has_llm_provider_override() -> bool:
+    return _override_provider is not None
 
-    if _override_provider is not None:
-        return _override_provider
 
-    apply_llm_profile()
-
+def get_llm_provider_by_name(provider_name: str):
     providers = {
         "ollama": ollama_provider,
         "openai": openai_provider,
@@ -36,6 +34,16 @@ def get_llm_provider():
     }
 
     try:
-        return providers[settings.llm_provider]
+        return providers[provider_name.strip().lower()]
     except KeyError:
-        raise RuntimeError(f"Unsupported LLM provider: {settings.llm_provider}")
+        raise RuntimeError(f"Unsupported LLM provider: {provider_name}")
+
+
+def get_llm_provider():
+
+    if _override_provider is not None:
+        return _override_provider
+
+    apply_llm_profile()
+
+    return get_llm_provider_by_name(settings.llm_provider)

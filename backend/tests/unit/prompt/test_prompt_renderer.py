@@ -14,6 +14,7 @@ async def test_prompt_renderer():
 
     prompt = prompt_renderer.render(
         system="You are AI OS.",
+        guidance="",
         context=context_text,
         history="",
         tool_results="",

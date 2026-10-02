@@ -2,7 +2,6 @@
 
 import { create } from "zustand";
 import type {
-  AuthUser,
   ChatMessage,
   ChatSessionSummary,
   DashboardMemory,
@@ -24,9 +23,6 @@ const welcomeMessage: ChatMessage = {
 
 type DashboardState = {
   activeView: ViewKey;
-  authReady: boolean;
-  token?: string;
-  user?: AuthUser;
   backendOnline: boolean;
   status?: DashboardStatus;
   tools?: DashboardTools;
@@ -37,9 +33,6 @@ type DashboardState = {
   activeChatId: string;
   chatSessions: ChatSessionSummary[];
   setActiveView: (view: ViewKey) => void;
-  setAuthReady: (ready: boolean) => void;
-  setSession: (token: string, user: AuthUser) => void;
-  clearSession: () => void;
   setBackendOnline: (online: boolean) => void;
   setStatus: (status: DashboardStatus) => void;
   setTools: (tools: DashboardTools) => void;
@@ -115,15 +108,11 @@ function summarizeSession(id: string, messages: ChatMessage[]) {
 
 export const useDashboardStore = create<DashboardState>((set, get) => ({
   activeView: "chat",
-  authReady: false,
   backendOnline: false,
   messages: [welcomeMessage],
   activeChatId: DEFAULT_CHAT_ID,
   chatSessions: [],
   setActiveView: (activeView) => set({ activeView }),
-  setAuthReady: (authReady) => set({ authReady }),
-  setSession: (token, user) => set({ authReady: true, token, user }),
-  clearSession: () => set({ authReady: true, token: undefined, user: undefined }),
   setBackendOnline: (backendOnline) => set({ backendOnline }),
   setStatus: (status) => set({ status }),
   setTools: (tools) => set({ tools }),
@@ -132,7 +121,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   setPlan: (plan) => set({ plan }),
   addMessage: (message) =>
     set((state) => {
-      const messages = [...state.messages, message];
+      const messages = [...state.messages, { ...message, createdAt: message.createdAt || new Date().toISOString() }];
       const session = summarizeSession(state.activeChatId, messages);
       const sessions = [
         session,

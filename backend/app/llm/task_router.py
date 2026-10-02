@@ -25,13 +25,19 @@ def apply_task_profile(
     the selected mode as mutable runtime state.
     """
 
-    if intent in {"open_url", "desktop_app", "remember"}:
+    if intent == "vision_command" and provider_configured("gemini"):
+        settings.llm_profile = "smart"
+        settings.llm_provider = "gemini"
+        settings.gemini_model = settings.gemini_pro_model
+        return "smart"
+
+    if intent in {"open_url", "browser_search", "browser_control", "desktop_app", "remember", "voice_command"}:
         return _apply_profile("fast")
 
     if settings.llm_profile.strip().lower() == "pro":
         return _apply_profile("pro")
 
-    if intent in {"browser_analyze", "vision_command"}:
+    if intent in {"browser_analyze", "vision_command", "medical_reference", "spreadsheet_edit"}:
         return _apply_profile("smart")
 
     lowered = command.lower()

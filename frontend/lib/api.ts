@@ -10,11 +10,12 @@ import type {
   ProductReadiness,
   RuntimeModelHealthResponse,
   RuntimeModelsResponse,
+  RuntimeDiagnostics,
   VisionAnalyzeResponse,
+  ApprovalItem,
 } from "@/lib/types";
-import type { AuthResponse, AuthUser } from "@/lib/types";
 
-const backendBase = "/backend";
+const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${backendBase}${path}`, {
@@ -41,44 +42,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function authRequest<T>(
-  path: string,
-  token: string,
-  init?: RequestInit,
-): Promise<T> {
-  return request<T>(path, {
-    ...init,
-    headers: {
-      ...(init?.headers || {}),
-      Authorization: `Bearer ${token}`,
-    },
-  });
-}
-
-export function signup(email: string, password: string, name?: string) {
-  return request<AuthResponse>("/auth/signup", {
-    method: "POST",
-    body: JSON.stringify({ email, password, name }),
-  });
-}
-
-export function signin(email: string, password: string) {
-  return request<AuthResponse>("/auth/signin", {
-    method: "POST",
-    body: JSON.stringify({ email, password }),
-  });
-}
-
-export function getCurrentUser(token: string) {
-  return authRequest<AuthUser>("/auth/me", token);
-}
-
-export function signout(token: string) {
-  return authRequest<{ message: string }>("/auth/signout", token, {
-    method: "POST",
-  });
-}
-
 export function getStatus() {
   return request<DashboardStatus>("/dashboard/status");
 }
@@ -91,8 +54,23 @@ export function getMemory() {
   return request<DashboardMemory>("/dashboard/memory");
 }
 
+export function updateMemory(id: number, content: string, tags?: string[]) {
+  return request<DashboardMemory["long_term"][number]>(`/dashboard/memory/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ content, tags }),
+  });
+}
+
+export function deleteMemory(id: number) {
+  return request<{ ok: boolean; id: number }>(`/dashboard/memory/${id}`, { method: "DELETE" });
+}
+
 export function getSettings() {
   return request<DashboardSettings>("/dashboard/settings");
+}
+
+export function getRuntimeDiagnostics() {
+  return request<RuntimeDiagnostics>("/runtime/diagnostics");
 }
 
 export function getProductReadiness() {
@@ -106,11 +84,61 @@ export function previewPlan(command: string) {
   });
 }
 
-export function runOSCommand(command: string, checkpoint: boolean) {
+export function runOSCommand(
+  command: string,
+  checkpoint: boolean,
+  context: Record<string, unknown> = {},
+  source = "desktop-app",
+) {
   return request<AIOSResult>("/os/run", {
     method: "POST",
-    body: JSON.stringify({ command, checkpoint }),
+    body: JSON.stringify({ command, checkpoint, context, source }),
   });
+}
+
+export type ExecutionEvent = {
+  event: "started" | "planning" | "verified" | "completed" | "failed" | "cancelled" | "closed";
+  run_id: string;
+  label?: string;
+  ok?: boolean;
+  error?: string;
+  result?: AIOSResult;
+};
+
+export async function streamOSCommand(
+  command: string,
+  checkpoint: boolean,
+  context: Record<string, unknown>,
+  source: string,
+  onEvent: (event: ExecutionEvent) => void,
+  signal?: AbortSignal,
+) {
+  const response = await fetch(`${backendBase}/os/run/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ command, checkpoint, context, source }),
+    signal,
+  });
+  if (!response.ok || !response.body) throw new Error(`${response.status} ${response.statusText}`);
+  const runId = response.headers.get("X-NIVA-Run-Id") || "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      if (line.trim()) onEvent(JSON.parse(line) as ExecutionEvent);
+    }
+    if (done) break;
+  }
+  return runId;
+}
+
+export function cancelOSCommand(runId: string) {
+  return request<{ ok: boolean }>(`/os/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
 }
 
 export function getRuntimeModels() {
@@ -160,17 +188,74 @@ export function runVoiceCommand(transcript: string, checkpoint: boolean) {
   });
 }
 
-export function analyzeVision(imageData: string | null, gestureHint: string | null) {
+export async function transcribeVoice(audio: Blob) {
+  type VoiceTranscription = {
+    text: string;
+    model: string;
+    provider?: string;
+    agreement?: number;
+    confidence?: number;
+    needs_confirmation?: boolean;
+    candidates?: Array<{ provider: string; text: string }>;
+  };
+
+  const requestTranscription = () => new Promise<VoiceTranscription>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${backendBase}/runtime/voice/transcribe`);
+      xhr.setRequestHeader("Content-Type", audio.type || "audio/wav");
+      xhr.responseType = "json";
+      xhr.timeout = 45_000;
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(xhr.response);
+          return;
+        }
+        const error = new Error(`ASR ${xhr.status}`) as Error & { status?: number };
+        error.status = xhr.status;
+        reject(error);
+      };
+      xhr.onerror = () => reject(new Error("ASR network request failed"));
+      xhr.ontimeout = () => reject(new Error("ASR request timed out"));
+      xhr.send(audio);
+    });
+
+  try {
+    return await requestTranscription();
+  } catch (error) {
+    const status = (error as Error & { status?: number }).status;
+    if (![429, 502, 503, 504].includes(status || 0)) throw error;
+    await new Promise((resolve) => window.setTimeout(resolve, 450));
+    return requestTranscription();
+  }
+}
+
+export function analyzeVision(
+  imageData: string | null,
+  gestureHint: string | null,
+  options: { localOnly?: boolean; source?: string } = {},
+) {
   return request<VisionAnalyzeResponse>("/runtime/vision/analyze", {
     method: "POST",
     body: JSON.stringify({
       image_data: imageData,
       gesture_hint: gestureHint,
-      source: "web-dashboard-camera",
+      source: options.source || "desktop-camera",
+      local_only: options.localOnly || false,
     }),
   });
 }
 
 export function health() {
   return request("/health");
+}
+
+export function listApprovals() {
+  return request<ApprovalItem[]>("/approvals");
+}
+
+export function decideApproval(id: string, approved: boolean) {
+  return request<ApprovalItem>(`/approvals/${encodeURIComponent(id)}/decision`, {
+    method: "POST",
+    body: JSON.stringify({ approved }),
+  });
 }

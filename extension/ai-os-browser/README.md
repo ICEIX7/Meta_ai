@@ -1,16 +1,16 @@
 # NIVA Browser Extension
 
-Popup chat extension for Chrome/Edge that follows the user across browser tabs and sends commands to the local AI-OS backend.
+Background extension for Chrome/Edge that lets NIVA Desktop automate browser tabs without injecting visible controls into websites.
 
 ## What It Does
 
-- Injects a floating NIVA button on normal web pages
-- Opens a green-white NIVA popup chat panel on each tab
+- Runs silently in the background with no floating button or popup
 - Sends commands to `POST /os/run`
 - Supports Fast/Smart profile switching in settings
 - Shows model health from `GET /runtime/models/health`
 - Shows approval before running web automation actions
 - Can click, fill, press, scroll, and extract page text after approval
+- Opens the first YouTube result and starts playback when NIVA receives a play-music command
 - Adds page context to each command:
   - page title
   - page URL
@@ -36,7 +36,7 @@ uv run uvicorn app.main:app --reload
 extension/ai-os-browser
 ```
 
-6. Open any normal website and click the NIVA button at the bottom-right.
+6. Use the command box in NIVA Desktop. The extension has no on-page interface.
 
 ## Notes
 

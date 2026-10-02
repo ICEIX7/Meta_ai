@@ -40,6 +40,11 @@ class ExecutorDispatcher:
 
         tool_action = parts[1] if len(parts) > 1 else None
 
+        coding_actions = {"inspect", "search", "write", "patch", "rollback", "test", "diff"}
+        if tool_name in coding_actions and tool_action is None:
+            tool_action = tool_name
+            tool_name = "coding"
+
         tool = self.tool_registry.get(tool_name)
 
         if tool is None:

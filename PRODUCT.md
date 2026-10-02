@@ -6,7 +6,7 @@ product
 
 ## Platform
 
-web
+macOS desktop with a browser-extension companion
 
 ## Users
 
@@ -18,11 +18,11 @@ Future users may include power users and developers who want a local AI control 
 
 AI-OS exists to become a local command layer for the user's computer. **NIVA** is the named assistant and interface for that layer: a system that accepts text now and voice later, understands desktop/browser/app context, plans tasks, chooses tools, executes actions, stores useful memory, and responds clearly.
 
-Success means the user can ask for work in natural language, inspect what the AI intends to do, approve or stop risky actions, and see the system operate across the web, the browser extension, and eventually a desktop app without feeling like they are only using a chatbot.
+Success means the user can open the native Mac app and ask for work immediately, with or without internet. NIVA should inspect intent, use local models when offline, operate desktop and browser tools with visible approval boundaries, and keep useful history on the machine.
 
 ## Positioning
 
-NIVA is the intelligent assistant for AI-OS. It connects desktop, browser, tools, memory, and multi-model AI into one controllable green-white workspace.
+NIVA is the intelligent assistant for AI-OS. It connects desktop, browser, tools, memory, and model routing behind one focused dark conversation surface.
 
 ## Brand Personality
 
@@ -46,4 +46,4 @@ It should also avoid hiding automation behind vague magic. The user should be ab
 
 ## Accessibility & Inclusion
 
-The web dashboard should target practical WCAG AA readability, clear focus states, keyboard-accessible controls, and reduced-motion-safe feedback. Since the product will support voice and desktop automation later, interaction patterns should not depend on color alone, hover-only affordances, or visual animation as the only signal.
+The desktop renderer should target practical WCAG AA readability, clear focus states, keyboard-accessible controls, and reduced-motion-safe feedback. Voice and desktop automation must not depend on color alone, hover-only affordances, or animation as the only signal.

@@ -200,6 +200,7 @@ class RuntimeService:
         image_data: str | None,
         gesture_hint: str | None,
         source: str,
+        local_only: bool = False,
     ) -> VisionAnalyzeResponse:
         frame = self._inspect_image(image_data)
         gesture = (gesture_hint or "unknown").strip() or "unknown"
@@ -224,7 +225,7 @@ class RuntimeService:
                 ok=False,
                 source=source,
                 gesture=gesture,
-                summary="ยังอ่านรูปไม่ได้ครับ ไฟล์ภาพที่ส่งมาไม่ใช่ base64 image data ที่ถูกต้อง",
+                summary="ยังอ่านรูปไม่ได้ค่ะ ไฟล์ภาพที่ส่งมาไม่ใช่ base64 image data ที่ถูกต้อง",
                 analysis=None,
                 provider=None,
                 model=None,
@@ -236,7 +237,7 @@ class RuntimeService:
                 ],
             )
 
-        vision_provider = await self._select_vision_provider()
+        vision_providers = await self._vision_provider_candidates(local_only=local_only)
         analysis = None
         provider_name = None
         model_name = None
@@ -245,34 +246,43 @@ class RuntimeService:
             "สำหรับป้ายทะเบียน ให้ถามต่อได้ เช่น ประเทศอะไร รถประเภทไหน หรือมีตัวอักษรอะไรบ้าง",
         ]
 
-        if vision_provider:
-            provider_name, model_name = vision_provider
-            try:
-                analysis = await self._run_vision_analysis(
-                    provider_name,
-                    model_name,
-                    image_data or "",
-                    gesture,
-                    frame,
-                )
-                summary = analysis
-            except httpx.HTTPStatusError as exc:
-                analysis = None
-                summary = self._vision_failure_message(provider_name, model_name, exc)
-                suggestions = self._vision_failure_suggestions(provider_name, model_name)
-            except Exception as exc:
-                analysis = None
-                summary = (
-                    f"ผมพยายามใช้ vision model แล้วครับ แต่ {provider_name}:{model_name} ยังวิเคราะห์ไม่สำเร็จ "
-                    f"รายละเอียด: {exc}"
-                )
-                suggestions = self._vision_failure_suggestions(provider_name, model_name)
+        if vision_providers:
+            failures: list[str] = []
+            exhausted_providers: set[str] = set()
+            for provider_name, model_name in vision_providers:
+                if provider_name in exhausted_providers:
+                    continue
+                try:
+                    analysis = await self._run_vision_analysis(
+                        provider_name,
+                        model_name,
+                        image_data or "",
+                        gesture,
+                        frame,
+                    )
+                    analysis = analysis.replace("ครับ", "ค่ะ").replace("คับ", "ค่ะ")
+                    summary = analysis
+                    if failures:
+                        summary = f"{analysis}\n\nใช้ {provider_name}:{model_name} สำรองหลัง provider ก่อนหน้าไม่พร้อมค่ะ"
+                    break
+                except httpx.HTTPStatusError as exc:
+                    failures.append(self._vision_failure_message(provider_name, model_name, exc))
+                    suggestions = self._vision_failure_suggestions(provider_name, model_name)
+                    if self._vision_provider_exhausted(exc):
+                        exhausted_providers.add(provider_name)
+                except Exception as exc:
+                    failures.append(f"{provider_name}:{model_name} วิเคราะห์ไม่สำเร็จค่ะ: {exc}")
+                    suggestions = self._vision_failure_suggestions(provider_name, model_name)
+                    if self._vision_provider_exhausted(exc):
+                        exhausted_providers.add(provider_name)
+            if not analysis:
+                summary = "\n".join(failures)
         else:
             summary = (
-                "ผมได้รับรูปแล้วครับ แต่ตอนนี้โมเดลที่กำลังใช้อยู่ยังมองภาพไม่ได้ "
+                "นีว่าได้รับรูปแล้วค่ะ แต่ตอนนี้โมเดลที่กำลังใช้อยู่ยังมองภาพไม่ได้ "
                 f"เพราะเป็น text-only model ({settings.llm_provider}:{self._active_model_name()}). "
-                "ถ้าต้องการให้ผมอ่านป้ายทะเบียน/วัตถุในภาพจริง ให้เปลี่ยนไปใช้ vision model ก่อน เช่น Gemini, OpenAI vision, "
-                f"หรือ Ollama รุ่น `{settings.ollama_vision_model}`, `moondream`, `minicpm-v`, `qwen2.5vl` แล้วส่งรูปนี้อีกครั้งครับ"
+                "ถ้าต้องการให้นีว่าอ่านป้ายทะเบียน/วัตถุในภาพจริง ให้เปลี่ยนไปใช้ vision model ก่อน เช่น Gemini, OpenAI vision, "
+                f"หรือ Ollama รุ่น `{settings.ollama_vision_model}`, `moondream`, `minicpm-v`, `qwen2.5vl` แล้วส่งรูปนี้อีกครั้งค่ะ"
             )
             suggestions = [
                 "ถ้ามี Gemini API key ให้เลือก Gemini model สำหรับวิเคราะห์ภาพ",
@@ -304,14 +314,14 @@ class RuntimeService:
         status = exc.response.status_code
         if provider == "ollama" and status == 404:
             return (
-                f"Ollama ยังไม่มี vision model `{model}` ในเครื่องครับ "
+                f"Ollama ยังไม่มี vision model `{model}` ในเครื่องค่ะ "
                 f"ให้รัน `ollama pull {model}` แล้วลองวิเคราะห์รูปอีกครั้ง"
             )
 
         if status in {401, 403}:
-            return f"{provider}:{model} ปฏิเสธสิทธิ์การใช้งานครับ ตรวจ API key หรือ permission ใน backend/.env"
+            return f"{provider}:{model} ปฏิเสธสิทธิ์การใช้งานค่ะ ตรวจ API key หรือ permission ใน backend/.env"
 
-        return f"{provider}:{model} วิเคราะห์รูปไม่สำเร็จครับ HTTP {status}: {exc.response.text[:240]}"
+        return f"{provider}:{model} วิเคราะห์รูปไม่สำเร็จค่ะ HTTP {status}: {exc.response.text[:240]}"
 
     def _vision_failure_suggestions(
         self,
@@ -331,34 +341,46 @@ class RuntimeService:
             "ส่งรูป PNG/JPEG ที่ชัดขึ้นหากผลวิเคราะห์ยังไม่ดี",
         ]
 
+    @staticmethod
+    def _vision_provider_exhausted(exc: Exception) -> bool:
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+            return True
+        detail = str(exc).lower()
+        return any(marker in detail for marker in ("quota", "rate limit", "resource exhausted", "too many requests"))
+
     async def _select_vision_provider(
         self,
+        local_only: bool = False,
     ) -> tuple[str, str] | None:
-        provider = settings.llm_provider.strip().lower()
+        candidates = await self._vision_provider_candidates(local_only=local_only)
+        return candidates[0] if candidates else None
 
-        if provider == "gemini" and settings.gemini_api_key:
-            return ("gemini", settings.gemini_model)
+    async def _vision_provider_candidates(
+        self,
+        local_only: bool = False,
+    ) -> list[tuple[str, str]]:
+        provider = settings.llm_provider.strip().lower()
+        installed_ollama_models = await self._installed_ollama_models()
+        ollama_vision_model = self._preferred_ollama_vision_model(installed_ollama_models)
+
+        if local_only:
+            return [("ollama", ollama_vision_model)] if ollama_vision_model else []
+
+        candidates: list[tuple[str, str]] = []
+        if settings.gemini_api_key:
+            candidates.append(("gemini", settings.gemini_flash_model))
+            if settings.gemini_flash_model != "gemini-3.5-flash-lite":
+                candidates.append(("gemini", "gemini-3.5-flash-lite"))
 
         if provider == "openai" and settings.openai_api_key:
-            return ("openai", settings.openai_model)
+            candidates.append(("openai", settings.openai_model))
+        elif settings.openai_api_key:
+            candidates.append(("openai", settings.openai_model))
 
-        installed_ollama_models = await self._installed_ollama_models()
-        if provider == "ollama":
-            ollama_vision_model = self._preferred_ollama_vision_model(installed_ollama_models)
-            if ollama_vision_model:
-                return ("ollama", ollama_vision_model)
-
-        if settings.gemini_api_key:
-            return ("gemini", settings.gemini_model)
-
-        if settings.openai_api_key:
-            return ("openai", settings.openai_model)
-
-        ollama_vision_model = self._preferred_ollama_vision_model(installed_ollama_models)
         if ollama_vision_model:
-            return ("ollama", ollama_vision_model)
+            candidates.append(("ollama", ollama_vision_model))
 
-        return None
+        return candidates
 
     async def _installed_ollama_models(self) -> set[str]:
         try:
@@ -541,7 +563,10 @@ class RuntimeService:
         return "\n".join(
             [
                 "You are NIVA, a careful vision assistant.",
-                "Analyze the uploaded image directly. Reply in Thai.",
+                "Analyze the uploaded image directly. Reply in Thai as a female assistant and use ค่ะ, never ครับ or คับ.",
+                "Answer the user's actual question first. Never respond only with a request for the user to choose which part to explain when the image and question are already available.",
+                "For broad questions such as 'รูปนี้คืออะไร', identify the image or document type, visible brand/organization, main subject and purpose, then describe all important visible sections and details.",
+                "Read prominent Thai and English text, logos, labels, products, ingredients, process steps, numbers, and captions when legible. Organize a detailed answer with compact headings or bullets when useful.",
                 "If the image contains a vehicle license plate, describe what kind of plate it appears to be, likely country/region, visible text, vehicle type, and confidence.",
                 "Do not invent unreadable text. Say when uncertain.",
                 "Do not identify private people. Do not provide legal certainty.",
@@ -717,7 +742,7 @@ class RuntimeService:
                 current=settings.llm_profile == "pro",
                 configured=self._provider_configured("gemini"),
                 intent="Gemini Pro route for hard reasoning, long context, image analysis, and product-level answers.",
-                notes="Requires Gemini API key and enough Gemini Pro quota. Falls back only when you manually switch modes.",
+                notes="Requires Gemini API key and quota. NIVA keeps Gemini as the primary provider and reports cloud errors directly.",
                 capabilities=model_capabilities("gemini", settings.gemini_pro_model),
             ),
         ]

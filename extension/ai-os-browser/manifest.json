@@ -1,11 +1,8 @@
 {
   "manifest_version": 3,
   "name": "NIVA Web Assistant",
-  "description": "NIVA popup chat that follows you across browser tabs.",
-  "version": "0.1.0",
-  "action": {
-    "default_title": "NIVA"
-  },
+  "description": "Background browser automation bridge for NIVA Desktop.",
+  "version": "0.2.0",
   "background": {
     "service_worker": "src/background.js",
     "type": "module"
@@ -14,7 +11,6 @@
     {
       "matches": ["<all_urls>"],
       "js": ["src/content.js"],
-      "css": ["src/content.css"],
       "run_at": "document_idle"
     }
   ],
@@ -23,5 +19,5 @@
     "http://localhost:8000/*",
     "<all_urls>"
   ],
-  "permissions": ["activeTab", "storage"]
+  "permissions": ["activeTab", "storage", "tabs", "topSites"]
 }

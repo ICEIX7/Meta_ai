@@ -15,6 +15,10 @@ class PermissionPolicy:
         "desktop.open_app",
         "filesystem.write",
         "terminal.run",
+        "coding.write",
+        "coding.patch",
+        "coding.rollback",
+        "rubase.generate",
     }
 
     dangerous_terminal_fragments = {

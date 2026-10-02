@@ -1,23 +1,23 @@
 ---
 name: NIVA
-description: Green-white local AI assistant for desktop, browser, tools, memory, and multi-model AI.
+description: Focused dark conversation interface for a private macOS AI assistant.
 colors:
-  command-bg: "#f5fbf7"
-  shell-bg: "#ffffff"
-  panel-bg: "#ffffff"
-  composer-bg: "#f8fff9"
-  hover-bg: "#e7f8ee"
-  ink: "#0b2f21"
-  body-text: "#173b2b"
-  muted-text: "#547466"
-  quiet-text: "#739285"
-  action-surface: "#17834f"
-  action-ink: "#ffffff"
-  intelligent-green: "#17834f"
-  focus-green: "#1f9a5f"
-  success: "#17834f"
-  danger: "#873b3a"
-  soft-mint: "#dcfce7"
+  command-bg: "#090b0a"
+  shell-bg: "#090b0a"
+  panel-bg: "#141714"
+  composer-bg: "#141714"
+  hover-bg: "#202622"
+  ink: "#f2f5f3"
+  body-text: "#e7ece9"
+  muted-text: "#8f9a94"
+  quiet-text: "#747f79"
+  action-surface: "#2bc873"
+  action-ink: "#07110b"
+  intelligent-green: "#2bc873"
+  focus-green: "#43d887"
+  success: "#2bc873"
+  danger: "#d47774"
+  soft-mint: "#1a241f"
 typography:
   display:
     fontFamily: "Georgia, Times New Roman, serif"
@@ -100,19 +100,19 @@ components:
 
 ## 1. Overview
 
-**Creative North Star: "The Living Command Workspace"**
+**Creative North Star: "The Quiet Conversation"**
 
 NIVA is the named assistant inside AI-OS: a local command surface for real machine control. The visual system should feel intelligent, clean, composed, and operational: bright enough for daily use, precise enough for tools and debugging, and explicit enough that the user always understands what the AI can see, plan, approve, and execute.
 
-The current interface has two layers: a green-white entry/auth surface and an authenticated command console. The command console is the product truth. Landing, signup, dashboard, and browser extension should share the same NIVA mark, green action language, white surfaces, and mint support states.
+The product opens directly into a dark native conversation surface. There is no account gate, dashboard, sidebar, or model picker because NIVA is a private assistant for one Mac. The primary interface is the conversation and its prompt composer; advanced routing stays behind the interface.
 
 It explicitly rejects the PRODUCT.md anti-references: generic SaaS dashboard, decorative landing-page template, normal chatbot with a few extra buttons, noisy gradients, over-rounded card piles, excessive beige or gold decoration, and anything that feels like a marketing mock instead of a working local control room.
 
 **Key Characteristics:**
 
-- Green-white operational shell with deep forest text and restrained intelligent green signals.
-- Command-first center composition: chat composer, status, tools, checkpoints, and approval boundaries are the product.
-- Flat-by-default surfaces with thin borders and tonal layering instead of decorative shadows.
+- Near-black conversation canvas with restrained green signals for intelligence and action.
+- Prompt-first center composition: conversation, attachments, voice, camera, and send are the visible product.
+- Flat-by-default surfaces with thin neutral borders and minimal elevation.
 - Familiar product controls using lucide icons, readable labels, and predictable active/hover states.
 - Premium through precision: spacing, alignment, state feedback, and copy clarity do the work.
 
@@ -122,7 +122,7 @@ The palette is a restrained green-white command system: white carries the interf
 
 ### Primary
 
-- **Workspace Mint** (`command-bg`): The authenticated workspace background. Use it to keep the command console calm and bright.
+- **Workspace Mint** (`command-bg`): The local workspace background. Use it to keep the command console calm and bright.
 - **Panel White** (`panel-bg`): The main interactive surface for messages, rows, tables, cards, and inactive controls.
 - **NIVA Green** (`action-surface` / `intelligent-green`): The primary action surface for send/continue buttons, logo, focus rings, and high-signal feedback.
 - **Soft Mint** (`soft-mint`): Secondary support surface for previews, assistant messages, and safe system hints.
@@ -145,7 +145,7 @@ The palette is a restrained green-white command system: white carries the interf
 
 **The Intelligence Accent Rule.** Green is a signal, not wallpaper. Primary green should identify brand, action, success, or focus; low-emphasis surfaces use mint and white.
 
-**The Bright Product Rule.** The authenticated product shell stays green-white because NIVA is meant for repeated daily work across web, extension, and desktop surfaces.
+**The Bright Product Rule.** The local product shell stays green-white because NIVA is meant for repeated daily work across desktop and browser-extension surfaces.
 
 **The Legacy Color Rule.** Orange, beige, gold, and dark cinematic shells are legacy directions. New NIVA work should use white, forest green, mint, and neutral text.
 
@@ -179,7 +179,7 @@ NIVA should be mostly flat by default. Depth is conveyed through tonal separatio
 
 - **Soft Workspace Panel** (`0 18px 48px rgba(8, 54, 36, 0.10)`): Main white-panel elevation over mint surfaces.
 - **Subtle Control Lift** (`0 8px 24px rgba(8, 54, 36, 0.06)`): Small cards, summaries, and popup controls.
-- **Modal Lift** (`0 34px 120px rgba(0, 0, 0, 0.6)`): Auth modal and blocking overlays only.
+- **Modal Lift** (`0 34px 120px rgba(0, 0, 0, 0.6)`): Blocking permission overlays only.
 
 ### Named Rules
 
@@ -225,15 +225,11 @@ NIVA should be mostly flat by default. Depth is conveyed through tonal separatio
 
 The composer is the signature component. It is a centered, dark rounded command region (`22px`) with a large input, checkpoint toggle, and primary send action. It should remain the strongest interactive object on the chat screen.
 
-### Auth Modal
-
-The modal uses the dark overlay and 12px surface radius with heavy Modal Lift. Social provider buttons are visual placeholders until OAuth is real; email auth is the functional path.
-
 ## 6. Do's and Don'ts
 
 ### Do:
 
-- **Do** keep the authenticated product shell dark, restrained, and operational.
+- **Do** keep the local desktop shell bright, restrained, and operational.
 - **Do** make context, checkpoints, permissions, tools, memory, and backend state visible when they affect trust.
 - **Do** use `intelligent-green` only for intelligence/focus moments and high-signal feedback.
 - **Do** preserve familiar product affordances: icon buttons, nav rows, form inputs, status chips, tables, and modal dialogs should behave normally.

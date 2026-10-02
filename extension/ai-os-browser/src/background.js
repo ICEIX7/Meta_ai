@@ -14,6 +14,23 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "AI_OS_BROWSER_CONTROL") {
+    browserControl(message.payload, sender)
+      .then((result) => sendResponse({ ok: true, result }))
+      .catch((error) => sendResponse({ ok: false, error: error instanceof Error ? error.message : "Browser control failed" }));
+    return true;
+  }
+
+  if (message?.type === "AI_OS_TOP_SITES") {
+    chrome.topSites.get().then((sites) => sendResponse({ ok: true, sites })).catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (message?.type === "AI_OS_BROWSER_OBSERVE") {
+    observeBrowserGoal(message.payload, sender).then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
   if (message?.type === "AI_OS_RUN_COMMAND") {
     runCommand(message.payload, sender)
       .then((result) => {
@@ -105,6 +122,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   return false;
 });
+
+async function browserControl(payload, sender) {
+  const action = String(payload?.action || "");
+  const currentTabId = sender?.tab?.id;
+  if (action === "list_tabs") {
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    return tabs.map(({ id, title, url, active, audible, mutedInfo }) => ({ id, title, url, active, audible, muted: Boolean(mutedInfo?.muted) }));
+  }
+  if (action === "open_tab") {
+    const url = normalizeHttpUrl(payload?.url);
+    return chrome.tabs.create({ url, active: payload?.active !== false });
+  }
+  if (action === "switch_tab") {
+    const tabId = Number(payload?.tabId);
+    if (!Number.isInteger(tabId)) throw new Error("A valid tabId is required");
+    return chrome.tabs.update(tabId, { active: true });
+  }
+  if (action === "close_tab") {
+    const tabId = Number(payload?.tabId ?? currentTabId);
+    if (!Number.isInteger(tabId)) throw new Error("A valid tabId is required");
+    await chrome.tabs.remove(tabId);
+    return { tabId, closed: true };
+  }
+  if (action === "reload") {
+    if (!Number.isInteger(currentTabId)) throw new Error("No active tab");
+    await chrome.tabs.reload(currentTabId);
+    return { tabId: currentTabId, reloaded: true };
+  }
+  if (action === "mute_tab" || action === "unmute_tab") {
+    const tabId = Number(payload?.tabId ?? currentTabId);
+    if (!Number.isInteger(tabId)) throw new Error("A valid tabId is required");
+    return chrome.tabs.update(tabId, { muted: action === "mute_tab" });
+  }
+  throw new Error(`Unsupported browser control: ${action}`);
+}
+
+function normalizeHttpUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) throw new Error("URL is required");
+  const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  const url = new URL(candidate);
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Only http(s) URLs are allowed");
+  return url.href;
+}
 
 async function getSettings() {
   const { backendUrl } = await chrome.storage.sync.get(["backendUrl"]);
@@ -370,6 +431,26 @@ async function runCommand(payload, sender) {
     intent: body.intent || null,
     context,
   };
+}
+
+async function observeBrowserGoal(payload, sender) {
+  const { backendUrl } = await chrome.storage.sync.get(["backendUrl"]);
+  const baseUrl = backendUrl || DEFAULT_BACKEND_URL;
+  const context = normalizeContext(payload?.context, sender);
+  const response = await fetch(`${baseUrl.replace(/\/$/, "")}/runtime/browser/observe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      goal: String(payload?.goal || ""),
+      url: context.url,
+      title: context.title,
+      text: context.pageText,
+      actions_taken: Array.isArray(payload?.actionsTaken) ? payload.actionsTaken : [],
+      max_steps: Number(payload?.maxSteps || 8),
+    }),
+  });
+  if (!response.ok) throw new Error(`NIVA backend returned ${response.status}`);
+  return { ok: true, result: await response.json() };
 }
 
 function normalizeContext(context, sender) {

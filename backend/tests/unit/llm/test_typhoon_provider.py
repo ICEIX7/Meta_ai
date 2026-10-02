@@ -87,6 +87,7 @@ async def test_typhoon_provider_chat():
     assert FakeClient.requests[0]["url"] == "https://typhoon.test/v1/chat/completions"
     assert FakeClient.requests[0]["headers"]["Authorization"] == "Bearer test-key"
     assert FakeClient.requests[0]["json"]["model"] == "test-model"
+    assert FakeClient.requests[0]["json"]["max_tokens"] == 1400
     assert FakeClient.requests[0]["json"]["response_format"] == {
         "type": "json_object",
     }

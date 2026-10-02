@@ -101,13 +101,15 @@
 
 .aios-launcher-antenna {
   position: absolute;
-  left: 50%;
-  top: 1px;
-  width: 4px;
-  height: 7px;
-  background: #0b5134;
-  box-shadow: 0 -3px 0 #6ee7a0;
-  transform: translateX(-50%);
+  right: 6px;
+  top: 5px;
+  width: 5px;
+  height: 5px;
+  background: #6ee7a0;
+  box-shadow:
+    -5px 0 0 #17834f,
+    5px 0 0 #17834f,
+    0 5px 0 #0b5134;
 }
 
 .aios-launcher-head {
@@ -120,30 +122,38 @@
   border-radius: 0;
   background: #f7fff9;
   box-shadow:
-    0 -4px 0 #17834f,
+    0 -6px 0 #062c1d,
+    -5px -2px 0 #062c1d,
+    5px -2px 0 #062c1d,
+    -5px 5px 0 #0b5134,
+    5px 5px 0 #0b5134,
     0 4px 0 #b8ead0,
-    4px 0 0 #dff7e8,
-    -4px 0 0 #ffffff;
+    3px 0 0 #dff7e8,
+    -3px 0 0 #ffffff;
 }
 
 .aios-launcher-head::before,
 .aios-launcher-head::after {
   content: "";
   position: absolute;
-  top: 9px;
-  width: 4px;
-  height: 9px;
-  background: #127547;
+  top: 6px;
+  width: 5px;
+  height: 16px;
+  background: #062c1d;
 }
 
 .aios-launcher-head::before {
-  left: -8px;
-  box-shadow: -3px 3px 0 #0b5134;
+  left: -9px;
+  box-shadow:
+    0 10px 0 #0b5134,
+    3px 4px 0 #b8ead0;
 }
 
 .aios-launcher-head::after {
-  right: -8px;
-  box-shadow: 3px 3px 0 #0b5134;
+  right: -9px;
+  box-shadow:
+    0 10px 0 #0b5134,
+    -3px 4px 0 #b8ead0;
 }
 
 .aios-launcher-eye {
@@ -158,10 +168,12 @@
 
 .aios-launcher-eye-left {
   left: 6px;
+  box-shadow: -2px -2px 0 #092719;
 }
 
 .aios-launcher-eye-right {
   right: 6px;
+  box-shadow: 2px -2px 0 #092719;
 }
 
 .aios-launcher-mouth {
@@ -180,8 +192,8 @@
   top: 15px;
   width: 3px;
   height: 3px;
-  background: rgba(31, 154, 95, 0.36);
-  box-shadow: 19px 0 0 rgba(31, 154, 95, 0.36);
+  background: rgba(236, 99, 140, 0.52);
+  box-shadow: 19px 0 0 rgba(236, 99, 140, 0.52);
 }
 
 .aios-launcher-body {
@@ -194,7 +206,8 @@
   box-shadow:
     -4px 3px 0 #0f6d43,
     4px 3px 0 #0f6d43,
-    0 7px 0 #0b5134;
+    -2px 7px 0 #0b5134,
+    2px 7px 0 #0b5134;
 }
 
 .aios-launcher-body i {
@@ -267,6 +280,13 @@
 .aios-panel.aios-collapsed .aios-settings-panel,
 .aios-panel.aios-collapsed .aios-messages,
 .aios-panel.aios-collapsed .aios-form {
+  display: none;
+}
+
+.aios-settings-mode .aios-chatbar,
+.aios-settings-mode .aios-orchestrator,
+.aios-settings-mode .aios-messages,
+.aios-settings-mode .aios-form {
   display: none;
 }
 
@@ -387,6 +407,15 @@
   padding: 7px 9px;
 }
 
+.aios-chatbar::before {
+  content: "Chat";
+  grid-column: 1 / -1;
+  color: var(--aios-muted);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0;
+}
+
 .aios-chat-select,
 .aios-chat-title-input {
   min-width: 0;
@@ -485,6 +514,11 @@
   transform: translateY(-1px);
 }
 
+.aios-settings-mode .aios-settings-button {
+  border-color: rgba(23, 131, 79, 0.36);
+  background: var(--aios-mint);
+}
+
 .aios-orchestrator {
   display: none;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -543,7 +577,8 @@
 .aios-settings-panel {
   display: none;
   gap: 8px;
-  max-height: min(390px, calc(100vh - 190px));
+  flex: 1 1 auto;
+  max-height: none;
   overflow-y: auto;
   overflow-x: hidden;
   border-bottom: 1px solid rgba(23, 131, 79, 0.1);
@@ -566,7 +601,49 @@
 
 .aios-settings-panel.aios-settings-open {
   display: grid;
+  align-content: start;
   animation: aios-panel-section-in 180ms var(--aios-ease-out-expo) both;
+}
+
+.aios-settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid rgba(23, 131, 79, 0.13);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.82);
+  padding: 10px;
+}
+
+.aios-settings-heading strong {
+  display: block;
+  color: var(--aios-ink);
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.aios-settings-heading span {
+  display: block;
+  margin-top: 2px;
+  color: var(--aios-muted);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.aios-settings-close {
+  flex: 0 0 auto;
+  min-height: 30px;
+  border: 1px solid rgba(23, 131, 79, 0.18);
+  border-radius: 9px;
+  background: var(--aios-green);
+  color: #ffffff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  padding: 0 12px;
 }
 
 .aios-settings-panel label {
@@ -786,19 +863,21 @@
 .aios-mascot::after {
   content: "";
   position: absolute;
-  width: 4px;
-  height: 10px;
-  top: 18px;
-  background: #127547;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.34);
+  width: 5px;
+  height: 17px;
+  top: 13px;
+  background: #062c1d;
+  box-shadow:
+    0 10px 0 #0b5134,
+    0 0 0 1px rgba(255, 255, 255, 0.26);
 }
 
 .aios-mascot::before {
-  left: 4px;
+  left: 3px;
 }
 
 .aios-mascot::after {
-  right: 4px;
+  right: 3px;
 }
 
 .aios-mascot-face {
@@ -810,7 +889,11 @@
   border-radius: 0;
   background: #f5fff8;
   box-shadow:
-    0 -4px 0 #17834f,
+    0 -6px 0 #062c1d,
+    -4px -2px 0 #062c1d,
+    4px -2px 0 #062c1d,
+    -4px 5px 0 #0b5134,
+    4px 5px 0 #0b5134,
     0 4px 0 #b8ead0,
     4px 0 0 #b8ead0,
     -4px 0 0 #ffffff;
@@ -818,15 +901,18 @@
 
 .aios-mascot-face .aios-mascot-hair {
   position: absolute;
-  left: 4px;
-  top: -7px;
-  width: 5px;
+  left: 2px;
+  top: -6px;
+  width: 22px;
   height: 5px;
-  background: #0b5134;
+  background: #062c1d;
   box-shadow:
-    5px -2px 0 #0b5134,
-    10px 0 0 #0b5134,
-    15px 2px 0 #17834f;
+    0 4px 0 #062c1d,
+    5px 6px 0 #062c1d,
+    13px 4px 0 #0b5134,
+    18px -2px 0 #6ee7a0,
+    23px -2px 0 #17834f,
+    20px 1px 0 #17834f;
 }
 
 .aios-mascot-face .aios-mascot-eye {
@@ -841,10 +927,12 @@
 
 .aios-mascot-face .aios-left-eye {
   left: 6px;
+  box-shadow: -2px -2px 0 #092719;
 }
 
 .aios-mascot-face .aios-right-eye {
   right: 6px;
+  box-shadow: 2px -2px 0 #092719;
 }
 
 .aios-mascot-mouth {
@@ -864,8 +952,8 @@
   top: 14px;
   width: 3px;
   height: 3px;
-  background: rgba(31, 154, 95, 0.34);
-  box-shadow: 17px 0 0 rgba(31, 154, 95, 0.34);
+  background: rgba(236, 99, 140, 0.5);
+  box-shadow: 17px 0 0 rgba(236, 99, 140, 0.5);
 }
 
 .aios-mascot-body {

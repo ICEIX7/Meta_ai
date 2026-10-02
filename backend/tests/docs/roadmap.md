@@ -121,7 +121,7 @@ Notes:
 
 ## Phase: Frontend Dashboard
 
-- [x] Login
+- [x] Direct local desktop entry (authentication removed)
 - [x] Chat
 - [x] Planner View
 - [x] Task Graph
@@ -133,9 +133,9 @@ Notes:
 
 - `frontend/` is now a Next.js App Router dashboard with TypeScript.
 - `frontend/lib/api.ts` connects to `/os/run` and `/dashboard/*` through the Next rewrite at `/backend/*`.
-- `frontend/components/DashboardApp.tsx` implements Login, Chat, Planner View, Task Graph, Tool Monitor, Memory Viewer, and Settings.
+- `frontend/components/DashboardApp.tsx` opens the local desktop workspace directly with Command, System, Control, Plans, Activity, Skills, Memory, and Settings.
 - Task Graph uses React Flow and dashboard controls use lucide icons.
-- Login is currently a local UI gate, not production authentication.
+- NIVA is scoped to one private Mac, so the local desktop renderer intentionally has no login or signup gate.
 - Backend dashboard API exposes status, tools, memory, settings, and planner preview data.
 
 ## Phase: Browser Popup Assistant

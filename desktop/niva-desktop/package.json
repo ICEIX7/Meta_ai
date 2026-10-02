@@ -5,8 +5,17 @@
   "description": "NIVA desktop shell for the AI-OS local command workspace.",
   "main": "src/main.js",
   "scripts": {
+    "build:ui": "npm --prefix ../../frontend run build",
     "dev": "electron .",
-    "start": "electron ."
+    "start": "npm run build:ui && electron ."
+  },
+  "build": {
+    "mac": {
+      "extendInfo": {
+        "NSLocationWhenInUseUsageDescription": "NIVA uses your location to forecast local rain and warn about nearby severe weather and earthquakes.",
+        "NSLocationUsageDescription": "NIVA uses your location to forecast local rain and warn about nearby severe weather and earthquakes."
+      }
+    }
   },
   "devDependencies": {
     "electron": "^39.2.7"

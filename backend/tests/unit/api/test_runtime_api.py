@@ -1,3 +1,4 @@
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -30,14 +31,16 @@ async def test_runtime_models_and_select_provider():
 
 
 @pytest.mark.asyncio
-async def test_runtime_selects_fast_profile():
+async def test_runtime_selects_fast_profile(monkeypatch):
+    monkeypatch.setattr(settings, "typhoon_api_key", "test-key")
+    monkeypatch.setattr(settings, "fast_provider", "typhoon")
     selected = await runtime_module.runtime_select_profile(
         RuntimeProfileSelectRequest(profile="fast")
     )
 
     assert selected.active_profile == "fast"
-    assert selected.current == "ollama"
-    assert next(item for item in selected.models if item.provider == "ollama").model == "qwen2.5:3b"
+    assert selected.current == "typhoon"
+    assert next(item for item in selected.models if item.provider == "typhoon").model == "typhoon-v2.1-12b-instruct"
 
 
 @pytest.mark.asyncio
@@ -173,11 +176,12 @@ async def test_runtime_voice_command(monkeypatch):
 async def test_runtime_vision_analyze_uses_configured_vision_provider(monkeypatch):
     monkeypatch.setattr(settings, "llm_provider", "gemini")
     monkeypatch.setattr(settings, "gemini_api_key", "test-key")
-    monkeypatch.setattr(settings, "gemini_model", "gemini-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-chat-test")
+    monkeypatch.setattr(settings, "gemini_flash_model", "gemini-vision-test")
 
     async def fake_run_vision_analysis(provider, model, image_data, gesture_hint, frame):
         assert provider == "gemini"
-        assert model == "gemini-test"
+        assert model == "gemini-vision-test"
         assert gesture_hint == "uploaded plate"
         assert frame["received"] is True
         return "เป็นภาพป้ายทะเบียนรถ มีตัวอักษรบางส่วนที่อ่านได้"
@@ -198,7 +202,7 @@ async def test_runtime_vision_analyze_uses_configured_vision_provider(monkeypatc
     assert response.ok is True
     assert response.gesture == "uploaded plate"
     assert response.provider == "gemini"
-    assert response.model == "gemini-test"
+    assert response.model == "gemini-vision-test"
     assert "ป้ายทะเบียนรถ" in response.analysis
 
 
@@ -242,6 +246,54 @@ async def test_runtime_vision_analyze_uses_installed_ollama_vision_model(monkeyp
     assert response.provider == "ollama"
     assert response.model == "llava"
     assert "llava" in response.analysis
+
+
+@pytest.mark.asyncio
+async def test_runtime_vision_analyze_falls_back_to_local_vision(monkeypatch):
+    monkeypatch.setattr(settings, "gemini_api_key", "quota-exhausted")
+    monkeypatch.setattr(settings, "gemini_flash_model", "gemini-vision-test")
+    monkeypatch.setattr(settings, "openai_api_key", "")
+    monkeypatch.setattr(settings, "ollama_vision_model", "moondream")
+
+    async def fake_installed_ollama_models():
+        return {"moondream"}
+
+    calls = []
+
+    async def fake_run_vision_analysis(provider, model, image_data, gesture_hint, frame):
+        calls.append((provider, model))
+        if provider == "gemini":
+            raise RuntimeError("quota exhausted")
+        return "วิเคราะห์รูปด้วยโมเดล local สำเร็จค่ะ"
+
+    monkeypatch.setattr(runtime_module.runtime_service, "_installed_ollama_models", fake_installed_ollama_models)
+    monkeypatch.setattr(runtime_module.runtime_service, "_run_vision_analysis", fake_run_vision_analysis)
+
+    response = await runtime_module.runtime_vision_analyze(
+        VisionAnalyzeRequest(
+            image_data="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
+            gesture_hint="uploaded image",
+        )
+    )
+
+    assert calls == [
+        ("gemini", "gemini-vision-test"),
+        ("ollama", "moondream"),
+    ]
+    assert response.ok is True
+    assert response.provider == "ollama"
+    assert response.model == "moondream"
+    assert "โมเดล local" in response.analysis
+
+
+def test_vision_provider_exhaustion_detects_quota_and_rate_limits():
+    request = httpx.Request("POST", "https://generativelanguage.googleapis.com/test")
+    response = httpx.Response(429, request=request)
+    rate_limit = httpx.HTTPStatusError("too many requests", request=request, response=response)
+
+    assert runtime_module.runtime_service._vision_provider_exhausted(rate_limit) is True
+    assert runtime_module.runtime_service._vision_provider_exhausted(RuntimeError("quota exhausted")) is True
+    assert runtime_module.runtime_service._vision_provider_exhausted(RuntimeError("bad image")) is False
 
 
 @pytest.mark.asyncio

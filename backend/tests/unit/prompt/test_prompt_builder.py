@@ -19,3 +19,4 @@ async def test_prompt_builder():
     print(prompt)
 
     assert prompt is not None
+    assert any('named "ไอซ์"' in message["content"] for message in prompt)
