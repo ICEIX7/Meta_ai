@@ -1,0 +1,23 @@
+{
+  "name": "niva-editor",
+  "displayName": "NIVA Editor Bridge",
+  "description": "Explicitly share the active editor and language-provider evidence with local NIVA.",
+  "publisher": "niva-local",
+  "version": "0.1.1",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onCommand:niva.shareEditor", "onCommand:niva.pairEditor"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "commands": [
+      { "command": "niva.pairEditor", "title": "NIVA: Pair Local Backend" },
+      { "command": "niva.pairEditorFile", "title": "NIVA: Pair From Token File" },
+      { "command": "niva.shareEditor", "title": "NIVA: Share Current Editor" }
+    ],
+    "configuration": {
+      "title": "NIVA Editor",
+      "properties": { "niva.backendUrl": { "type": "string", "default": "http://127.0.0.1:8000", "scope": "machine" } }
+    }
+  },
+  "scripts": { "test": "node --test *.test.js", "package": "node package-extension.js" }
+}

@@ -17,6 +17,8 @@ class ApprovalItem(BaseModel):
     status: ApprovalStatus = "pending"
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     results: list[dict[str, Any]] = Field(default_factory=list)
+    workspace: str = ""
+    editor_snapshot_id: str = ""
 
 
 class ApprovalCreateRequest(BaseModel):

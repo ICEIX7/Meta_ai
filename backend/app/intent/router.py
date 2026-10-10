@@ -4,6 +4,8 @@ from urllib.parse import quote_plus
 from app.intent.models import IntentAction
 from app.intent.models import RoutedIntent
 from app.desktop import app_catalog
+from app.rules.engine import Rule, RuleEngine
+from app.rules.learner import rule_learner
 
 
 def _spoken_percentage(text: str) -> int | None:
@@ -253,7 +255,33 @@ class IntentRouter:
     _coding_terms = {
         "เขียนโค้ด", "แก้โค้ด", "แก้บั๊ก", "debug", "code", "coding", "program",
         "refactor", "test", "pytest", "typescript", "javascript", "python", "repository", "repo",
+        "โปรเจกต์", "project", "autopilot", "execute mode", "โหมด execute",
     }
+
+    def __init__(self):
+        text_rule = lambda method: lambda text, context, source: method(text)
+        context_rule = lambda method: lambda text, context, source: method(text, context)
+        self.rules = RuleEngine[RoutedIntent]([
+            Rule("asr_correction", 1200, text_rule(self._route_correction)),
+            Rule("conversation_control", 1150, text_rule(self._route_conversation_control)),
+            Rule("explicit_memory", 1100, text_rule(self._route_remember)),
+            Rule("time_query", 1050, text_rule(self._route_time_query)),
+            Rule("system_metrics", 1040, text_rule(self._route_system_query)),
+            Rule("realtime_traffic", 1035, text_rule(self._route_traffic_query)),
+            Rule("weather", 1030, text_rule(self._route_weather_query)),
+            Rule("biometric_enrollment", 1000, text_rule(self._route_biometric_enroll)),
+            Rule("browser_analysis", 950, context_rule(self._route_browser_analysis)),
+            Rule("media_discovery", 900, text_rule(self._route_media_discovery)),
+            Rule("browser_control", 850, text_rule(self._route_browser_control)),
+            Rule("vision", 800, context_rule(self._route_vision)),
+            Rule("desktop_app", 750, text_rule(self._route_desktop)),
+            Rule("coding", 700, context_rule(self._route_coding)),
+            Rule("spreadsheet", 650, context_rule(self._route_spreadsheet)),
+            Rule("music", 600, text_rule(self._route_music)),
+            Rule("search", 550, context_rule(self._route_search)),
+            Rule("medical_reference", 500, context_rule(self._route_medical_reference)),
+            Rule("navigation", 450, text_rule(self._route_navigation)),
+        ])
 
     def route(
         self,
@@ -271,61 +299,16 @@ class IntentRouter:
                 reasoning="Empty command.",
             )
 
-        correction = self._route_correction(text)
-        if correction:
-            return correction
+        matched = self.rules.evaluate(text, context, source)
+        if matched:
+            return matched.value.model_copy(update={
+                "matched_rule": matched.rule.name,
+                "rule_priority": matched.rule.priority,
+            })
 
-        remember = self._route_remember(text)
-        if remember:
-            return remember
-
-        time_query = self._route_time_query(text)
-        if time_query:
-            return time_query
-
-        biometric = self._route_biometric_enroll(text)
-        if biometric:
-            return biometric
-
-        analysis = self._route_browser_analysis(text, context)
-        if analysis:
-            return analysis
-
-        browser_control = self._route_browser_control(text)
-        if browser_control:
-            return browser_control
-
-        vision = self._route_vision(text, context)
-        if vision:
-            return vision
-
-        desktop = self._route_desktop(text)
-        if desktop:
-            return desktop
-
-        coding = self._route_coding(text, context)
-        if coding:
-            return coding
-
-        spreadsheet = self._route_spreadsheet(text, context)
-        if spreadsheet:
-            return spreadsheet
-
-        music = self._route_music(text)
-        if music:
-            return music
-
-        search = self._route_search(text, context)
-        if search:
-            return search
-
-        medical = self._route_medical_reference(text, context)
-        if medical:
-            return medical
-
-        navigation = self._route_navigation(text)
-        if navigation:
-            return navigation
+        learned = rule_learner.match(text)
+        if learned:
+            return learned
 
         if source.startswith("voice"):
             return RoutedIntent(
@@ -340,6 +323,129 @@ class IntentRouter:
             confidence=0.52,
             reasoning="No deterministic command intent matched; route to the conversational agent.",
             should_use_llm=True,
+        )
+
+    @staticmethod
+    def _route_conversation_control(text: str) -> RoutedIntent | None:
+        normalized = text.lower().strip()
+        if not re.fullmatch(
+            r"(?:นีว่า\s*)?(?:ยกเลิกเรื่องนี้|ล้างบริบท|ลืมหัวข้อนี้|เปลี่ยนเรื่อง|เริ่มหัวข้อใหม่|"
+            r"cancel this topic|reset topic|new topic)(?:\s*(?:ค่ะ|ครับ|ที|หน่อย))?",
+            normalized,
+            re.IGNORECASE,
+        ):
+            return None
+        return RoutedIntent(
+            intent="conversation_control",
+            confidence=0.99,
+            target="current topic",
+            reasoning="A deterministic conversation-reset rule matched.",
+            actions=[IntentAction(type="conversation.reset_topic", input={})],
+            should_use_llm=False,
+        )
+
+    @staticmethod
+    def _route_system_query(text: str) -> RoutedIntent | None:
+        normalized = text.lower().strip()
+        asks_status = bool(re.search(r"(?:เช็ก|ตรวจ|ดู|บอก|เท่าไหร่|เป็นยังไง|status|check|how much)", normalized))
+        system_term = bool(re.search(
+            r"(?:อุณหภูมิ(?:เครื่อง|mac|แมค)|ความร้อน(?:เครื่อง|mac|แมค)|cpu|gpu|ram|แรม|"
+            r"โหลดเครื่อง|สถานะเครื่อง|แบต(?:เตอรี่)?(?:เครื่อง)?|system metrics|machine temperature)",
+            normalized,
+            re.IGNORECASE,
+        ))
+        if not asks_status or not system_term:
+            return None
+        return RoutedIntent(
+            intent="system_query",
+            confidence=0.97,
+            target="local system metrics",
+            reasoning="A deterministic local system-metrics rule matched.",
+            actions=[IntentAction(type="system.metrics", input={})],
+            should_use_llm=False,
+        )
+
+    @staticmethod
+    def _route_weather_query(text: str) -> RoutedIntent | None:
+        normalized = text.lower().strip()
+        if re.search(r"(?:โค้ด|code|coding|debug|pytest|typescript|javascript|python|api)", normalized, re.IGNORECASE):
+            return None
+        if not re.search(r"(?:อากาศ|ฝน|พายุ|weather|forecast|rain|storm)", normalized, re.IGNORECASE):
+            return None
+        if re.search(r"(?:เตือน|alert|พายุ|storm)", normalized, re.IGNORECASE):
+            action = "alerts"
+        elif re.search(r"(?:ตอนนี้|ขณะนี้|current|อุณหภูมิ)", normalized, re.IGNORECASE):
+            action = "current"
+        else:
+            action = "forecast"
+        return RoutedIntent(
+            intent="weather_query",
+            confidence=0.96,
+            target="Bangkok weather",
+            reasoning="A deterministic weather rule selected the appropriate weather tool action.",
+            actions=[IntentAction(type=f"weather.{action}", input={"timezone": "Asia/Bangkok", "days": 2})],
+            should_use_llm=False,
+        )
+
+    @staticmethod
+    def _route_traffic_query(text: str) -> RoutedIntent | None:
+        normalized = text.lower().strip()
+        traffic_terms = r"(?:จราจร|รถติด|การเดินทาง|เส้นทาง|อุบัติเหตุ|รถชน|น้ำท่วม|น้ำรอการระบาย|ก่อสร้าง|ปิดถนน|เบี่ยงจราจร|traffic|congestion|accident|flood|roadwork)"
+        if not re.search(traffic_terms, normalized, re.IGNORECASE):
+            return None
+        if re.search(r"(?:อากาศ|พยากรณ์|weather forecast)", normalized, re.IGNORECASE) and not re.search(r"(?:ถนน|รถ|จราจร|เส้นทาง)", normalized):
+            return None
+
+        route_match = re.search(
+            r"(?:จาก|ต้นทาง)\s*(.+?)\s*(?:ไป|ถึง|ปลายทาง)\s*(.+?)(?:\s*(?:รถติดไหม|ใช้เส้นทางไหน|ทางไหนดี|ให้หน่อย|หน่อย|ครับ|ค่ะ))?$",
+            text,
+            re.IGNORECASE,
+        )
+        if route_match:
+            origin, destination = (item.strip() for item in route_match.groups())
+            return RoutedIntent(
+                intent="traffic_query",
+                confidence=0.97,
+                target=f"{origin} -> {destination}",
+                reasoning="A deterministic Longdo realtime route rule matched.",
+                actions=[IntentAction(type="traffic.route", input={"origin": origin, "destination": destination})],
+                should_use_llm=False,
+            )
+
+        category = "all"
+        category_patterns = (
+            ("accident", r"(?:อุบัติเหตุ|รถชน|accident)"),
+            ("flood", r"(?:น้ำท่วม|น้ำรอการระบาย|flood)"),
+            ("congestion", r"(?:รถติด|จราจรหนาแน่น|congestion|traffic jam)"),
+            ("roadwork", r"(?:ก่อสร้าง|ซ่อมถนน|roadwork|construction)"),
+            ("closure", r"(?:ปิดถนน|เบี่ยงจราจร|road closed|closure)"),
+            ("rain", r"(?:ฝนตกบนถนน|ฝนตก.*จราจร|rain)"),
+        )
+        for name, pattern in category_patterns:
+            if re.search(pattern, normalized, re.IGNORECASE):
+                category = name
+                break
+        if re.search(r"(?:เปิด|ดูแผนที่|หน้าเว็บ|longdo)", normalized, re.IGNORECASE):
+            action = IntentAction(type="traffic.map", input={"query": text})
+        else:
+            location_query = re.sub(
+                r"(?:นีว่า|ช่วย|เช็ก|ตรวจ|ดู|หา|บอก|มี|เหตุการณ์|ล่าสุด|ตอนนี้|แถว|บริเวณ|ใกล้|"
+                r"จราจร|รถติด|จราจรหนาแน่น|อุบัติเหตุ|รถชน|น้ำท่วม|น้ำรอการระบาย|ก่อสร้าง|ซ่อมถนน|"
+                r"ปิดถนน|เบี่ยงจราจร|ฝนตกบนถนน|traffic|congestion|accident|flood|roadwork|"
+                r"ไหม|มั้ย|หรือเปล่า|ให้หน่อย|หน่อย|ครับ|ค่ะ)",
+                " ",
+                normalized,
+                flags=re.IGNORECASE,
+            )
+            location_query = " ".join(location_query.split())
+            action = IntentAction(type="traffic.events", input={"category": category, "query": location_query, "limit": 10})
+        return RoutedIntent(
+            intent="traffic_query",
+            confidence=0.96,
+            target="Longdo realtime traffic",
+            reasoning="A deterministic Longdo traffic event rule matched.",
+            actions=[action],
+            should_use_llm=False,
         )
 
     def _route_correction(self, text: str) -> RoutedIntent | None:
@@ -383,12 +489,25 @@ class IntentRouter:
         lowered = text.lower()
         if not any(term in lowered for term in self._coding_terms):
             return None
+        action = IntentAction(type="coding.inspect", input={"path": "."})
+        if re.search(r"(?:สถานะ|status).*(?:โปรเจกต์|project)|(?:โปรเจกต์|project).*(?:สถานะ|status)", lowered):
+            action = IntentAction(type="project_agent.status", input={})
+        else:
+            mode_match = re.search(r"(?:โหมด|mode)?\s*(observe|plan|execute|autopilot)", lowered)
+            if mode_match:
+                mode = mode_match.group(1)
+                approved = bool(re.search(r"(?:ยืนยัน|อนุมัติ|ตกลง|approved|confirm)", lowered))
+                action = IntentAction(
+                    type="project_agent.set_mode",
+                    input={"mode": mode, "approved": approved},
+                    requires_approval=mode == "autopilot",
+                )
         return RoutedIntent(
             intent="coding_task",
             confidence=0.86,
             target=str(context.get("workspace") or context.get("cwd") or "current workspace"),
             reasoning="User asked NIVA to inspect, modify, test, or explain code.",
-            actions=[IntentAction(type="coding.inspect", input={"path": "."})],
+            actions=[action],
             should_use_llm=True,
         )
 
@@ -544,10 +663,27 @@ class IntentRouter:
         action_input: dict[str, object] = {}
         requires_approval = False
 
-        click_match = re.search(r"(?:คลิก|กด|click)\s*(?:ที่|ปุ่ม|ลิงก์|เมนู)?\s*[\"'“”]?(.+?)[\"'“”]?(?:\s*(?:ให้หน่อย|หน่อย|ที|ด้วย|ครับ|ค่ะ))?$", text, re.IGNORECASE)
-        fill_match = re.search(r"(?:กรอก|พิมพ์|ใส่|fill|type)\s+(.+?)\s+(?:ใน|ลงใน|ที่)\s*(?:ช่อง|ฟิลด์|field|input)?\s*(.+)$", text, re.IGNORECASE)
+        command_prefix = r"^(?:(?:ช่วย|รบกวน|please|นีว่า|นิวา|นี่ว่า|นี้ว่า|niva)\s*){0,2}"
+        click_match = re.match(
+            command_prefix + r"(?:คลิก|กด|click)\s*(?:ที่|ปุ่ม|ลิงก์|เมนู)?\s*[\"'“”]?(.+?)[\"'“”]?(?:\s*(?:ให้หน่อย|หน่อย|ที|ด้วย|ครับ|ค่ะ))?$",
+            text.strip(),
+            re.IGNORECASE,
+        )
+        fill_match = re.match(
+            command_prefix + r"(?:กรอก|พิมพ์|ใส่|fill|type)\s+(.+?)\s+(?:ใน|ลงใน|ที่)\s*(?:ช่อง|ฟิลด์|field|input)?\s*(.+)$",
+            text.strip(),
+            re.IGNORECASE,
+        )
+        inspect_request = bool(re.search(
+            r"(?:ดู|ตรวจ|อ่าน|inspect|scan).*(?:หน้าเว็บ|เว็บนี้|หน้านี้|ปุ่ม|ช่องกรอก|ฟอร์ม)|"
+            r"(?:หน้าเว็บ|เว็บนี้|หน้านี้).*(?:มีอะไร|มีปุ่ม|กดอะไร|กรอกอะไร)",
+            lowered,
+            re.IGNORECASE,
+        ))
 
-        if click_match:
+        if inspect_request:
+            action_type = "browser.inspect_context"
+        elif click_match:
             action_type = "browser.click_text"
             action_input = {"text": self._cleanup_target(click_match.group(1))}
             requires_approval = True
@@ -593,6 +729,34 @@ class IntentRouter:
             target=str(action_input.get("text") or action_input.get("field") or action_type),
             reasoning="User asked NIVA Desktop to operate the active browser tab.",
             actions=[IntentAction(type=action_type, input=action_input, requires_approval=requires_approval)],
+            should_use_llm=False,
+        )
+
+    def _route_media_discovery(self, text: str) -> RoutedIntent | None:
+        """Search for watchable media instead of clicking text on the active page."""
+        match = re.match(
+            r"^(?:นีว่า\s*)?(?:อยาก|ขอ)?(?:จะ)?(?:ดู|ชม|หา|ค้นหา|เปิด)\s*(?:หนัง|ภาพยนตร์|ซีรีส์|รีวิว|ตัวอย่างหนัง)?\s*(.+)$",
+            text.strip(),
+            re.IGNORECASE,
+        )
+        if not match or not re.search(r"(?:อยาก.*ดู|ดูหนัง|ภาพยนตร์|ซีรีส์|รีวิว|ตัวอย่างหนัง|trailer|review)", text, re.IGNORECASE):
+            return None
+        query = self._cleanup_target(match.group(1))
+        query = re.sub(r"(?:ให้หน่อย|หน่อย|ที|ด้วย|ครับ|ค่ะ|คะ)$", "", query).strip()
+        if not query:
+            return None
+        platform = "youtube" if re.search(r"(?:รีวิว|ตัวอย่าง|trailer|review)", text, re.IGNORECASE) else "google"
+        url = self._search_url(platform, query)
+        return RoutedIntent(
+            intent="browser_search",
+            confidence=0.9,
+            target=url,
+            reasoning="User wants to discover or watch media, so open search results instead of clicking the active page.",
+            actions=[IntentAction(
+                type="browser.navigate_to_url",
+                input={"url": url, "platform": platform, "query": query, "readAfterOpen": False},
+                requires_approval=False,
+            )],
             should_use_llm=False,
         )
 
@@ -804,7 +968,7 @@ class IntentRouter:
         context: dict,
     ) -> RoutedIntent | None:
         lowered = text.lower()
-        if not re.search(self._search_verbs, lowered):
+        if not self._is_search_request(lowered):
             return None
 
         platform = self._search_platform(lowered) or self._platform_from_url(str(context.get("url") or ""))
@@ -856,6 +1020,18 @@ class IntentRouter:
             should_use_llm=False,
         )
 
+    @staticmethod
+    def _is_search_request(text: str) -> bool:
+        stripped = re.sub(r"^(?:ช่วย|รบกวน|please|นีว่า|นิวา|niva)\s*", "", text.strip(), flags=re.IGNORECASE)
+        search_verbs = ("ค้นหา", "หา", "เสิร์ช", "search", "look up", "find")
+        if any(stripped.startswith(verb) for verb in search_verbs):
+            return True
+        return bool(re.search(
+            r"(?:^|\s)(?:ค้นหา|หา|เสิร์ช|search|look up|find)(?:\s|$)|(?:แล้ว|และ|จากนั้น)\s*(?:ค้นหา|หา|เสิร์ช|search|look up|find)(?:\s|$)",
+            stripped,
+            re.IGNORECASE,
+        ))
+
     def _route_navigation(
         self,
         text: str,
@@ -875,6 +1051,10 @@ class IntentRouter:
             target = self._cleanup_target(embedded.group(2)) if embedded else ""
             if not target:
                 target = self._known_site_from_sentence(text)
+            if not target:
+                direct_url = re.search(r"https?://[^\s<>()]+", text, re.IGNORECASE)
+                if direct_url:
+                    target = direct_url.group(0).rstrip(".,;!?)]}")
 
         if not target:
             return None

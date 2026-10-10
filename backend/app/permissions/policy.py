@@ -18,7 +18,15 @@ class PermissionPolicy:
         "coding.write",
         "coding.patch",
         "coding.rollback",
+        "coding.sandbox",
         "rubase.generate",
+        "calendar.create",
+        "calendar.update",
+        "calendar.delete",
+        "github.commit",
+        "github.push",
+        "browser.click",
+        "browser.type",
     }
 
     dangerous_terminal_fragments = {

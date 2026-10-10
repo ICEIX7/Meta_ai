@@ -15,6 +15,20 @@ VISION_MARKERS = (
 )
 
 
+def task_domain(intent: str, command: str) -> str:
+    """Classify the user's goal independently from the input transport."""
+    lowered = command.strip().lower()
+    if any(marker in lowered for marker in ("แซว", "เล่นมุก", "คุยเล่น", "ด่า", "555", "joke", "banter")):
+        return "playful"
+    if intent in {"open_url", "browser_search", "browser_control", "desktop_app", "spreadsheet_edit", "coding_task", "remember", "traffic_query"}:
+        return "machine_action"
+    if any(marker in lowered for marker in ("วางแผน", "แพลน", "ขั้นตอน", "plan", "schedule", "routine")):
+        return "planning"
+    if intent in {"browser_analyze", "medical_reference", "vision_command", "question"}:
+        return "knowledge"
+    return "conversation"
+
+
 def apply_task_profile(
     intent: str,
     command: str,
@@ -31,13 +45,16 @@ def apply_task_profile(
         settings.gemini_model = settings.gemini_pro_model
         return "smart"
 
-    if intent in {"open_url", "browser_search", "browser_control", "desktop_app", "remember", "voice_command"}:
+    if intent == "voice_command":
+        return _apply_profile(_voice_profile(command))
+
+    if intent in {"open_url", "browser_search", "browser_control", "desktop_app", "remember", "traffic_query"}:
         return _apply_profile("fast")
 
     if settings.llm_profile.strip().lower() == "pro":
         return _apply_profile("pro")
 
-    if intent in {"browser_analyze", "vision_command", "medical_reference", "spreadsheet_edit"}:
+    if intent in {"browser_analyze", "vision_command", "medical_reference", "spreadsheet_edit", "coding_task"}:
         return _apply_profile("smart")
 
     lowered = command.lower()
@@ -45,6 +62,19 @@ def apply_task_profile(
         return _apply_profile("smart")
 
     return settings.llm_profile
+
+
+def _voice_profile(command: str) -> str:
+    """Spoken input is a transport, not a measure of task complexity."""
+    lowered = command.strip().lower()
+    smart_markers = (
+        "วิเคราะห์", "เปรียบเทียบ", "วางแผน", "อธิบายละเอียด", "หาสาเหตุ",
+        "แก้โค้ด", "ออกแบบ", "สรุปเอกสาร", "ข้อดีข้อเสีย",
+        "analyze", "compare", "plan", "debug", "design", "explain why",
+    )
+    if any(marker in lowered for marker in smart_markers):
+        return "smart"
+    return "fast"
 
 
 def provider_model(
@@ -61,6 +91,8 @@ def provider_model(
         return settings.ollama_model
 
     if normalized == "openai":
+        if profile in {"smart", "pro"}:
+            return settings.openai_reasoning_model
         return settings.openai_model
 
     if normalized == "gemini":
@@ -150,14 +182,11 @@ def _apply_profile(
     if profile not in {"fast", "smart", "pro"}:
         return settings.llm_profile
 
-    if profile == "pro":
-        provider = "gemini"
-    else:
-        provider = (
-            settings.fast_provider
-            if profile == "fast"
-            else settings.smart_provider
-        ).strip().lower()
+    provider = {
+        "fast": settings.fast_provider,
+        "smart": settings.smart_provider,
+        "pro": settings.pro_provider,
+    }[profile].strip().lower()
 
     if not provider_configured(provider):
         return settings.llm_profile

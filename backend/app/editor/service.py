@@ -1,0 +1,132 @@
+import hmac
+import json
+import os
+import secrets
+import time
+import uuid
+import threading
+from functools import wraps
+from pathlib import Path
+
+from app.project_intelligence.service import ProjectIntelligenceService
+
+
+def synchronized(method):
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+    return locked
+
+
+class EditorContextService:
+    """Explicitly shared buffers stay in memory and expire; dirty-file guards persist until save."""
+    def __init__(self, token_path="data/editor-token"):
+        self.token_path = Path(token_path)
+        self.snapshot = None
+        self.dirty_paths = set()
+        self.versions = {}
+        self.session_id = ""
+        self.lock = threading.RLock()
+        self.last_seen = 0.0
+
+    @synchronized
+    def start_session(self):
+        self.session_id = str(uuid.uuid4())
+        self.snapshot = None
+        self.versions.clear()
+        self.last_seen = time.monotonic()
+        return {"session_id": self.session_id}
+
+    @synchronized
+    def heartbeat(self, session_id):
+        if not self.session_id or session_id != self.session_id:
+            raise ValueError("Editor session was replaced; reconnect and share again")
+        if time.monotonic() - self.last_seen > 12:
+            self.snapshot = None
+        self.last_seen = time.monotonic()
+        return {"connected": True}
+
+    @synchronized
+    def revoke(self, session_id):
+        if session_id != self.session_id or not session_id:
+            raise ValueError("Editor session was replaced")
+        self.snapshot = None
+        return {"available": False}
+
+    def token(self):
+        self.token_path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.token_path.exists():
+            try:
+                descriptor = os.open(self.token_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(descriptor, "w") as stream:
+                    stream.write(secrets.token_urlsafe(32))
+            except FileExistsError:
+                pass
+        return self.token_path.read_text().strip()
+
+    def authenticate(self, token):
+        if not token or not hmac.compare_digest(token, self.token()):
+            raise PermissionError("Editor pairing token is invalid")
+
+    @synchronized
+    def publish(self, payload, workspace):
+        if self.session_id and payload.get("session_id") != self.session_id:
+            raise ValueError("Editor session was replaced; reconnect and share again")
+        self.last_seen = time.monotonic()
+        root = Path(workspace).resolve()
+        if Path(payload["workspace"]).resolve() != root:
+            raise PermissionError("Editor workspace does not match the owner-selected project")
+        path = (root / payload["path"]).resolve()
+        path.relative_to(root)
+        if not ProjectIntelligenceService._is_safe(path):
+            raise PermissionError("Secret, generated or unsupported editor file")
+        key = str(path)
+        version = int(payload.get("version", 0))
+        if version < self.versions.get(key, -1):
+            raise ValueError("Outdated editor update rejected; share the editor again")
+        self.versions[key] = version
+        if payload.get("dirty"):
+            self.dirty_paths.add(key)
+        else:
+            self.dirty_paths.discard(key)
+        self.snapshot = None
+        if payload.get("metadata_only"):
+            return {"available": False, "invalidated": True}
+        content = str(payload.get("content") or "")
+        if len(content.encode()) > 128_000:
+            raise ValueError("Editor buffer exceeds 128 KB")
+        evidence = {key: payload.get(key) for key in ("language", "version", "dirty", "cursor", "selection", "symbols", "definitions", "references", "diagnostics", "types")}
+        if len(json.dumps(evidence)) > 40_000:
+            raise ValueError("Editor language evidence exceeds limit")
+        self.snapshot = {"id": str(uuid.uuid4()), "workspace": str(root), "path": path.relative_to(root).as_posix(),
+                         "content": content, "expires_at": time.monotonic() + 120, **evidence}
+        return self.metadata()
+
+    @synchronized
+    def metadata(self):
+        value = self.snapshot
+        if not value or value["expires_at"] <= time.monotonic() or (self.session_id and time.monotonic() - self.last_seen > 12):
+            self.snapshot = None
+            return {"available": False}
+        return {"available": True, **{key: value[key] for key in ("id", "workspace", "path", "language", "version", "dirty")}}
+
+    @synchronized
+    def resolve(self, snapshot_id, workspace):
+        if not self.metadata()["available"] or self.snapshot["id"] != snapshot_id or self.snapshot["workspace"] != str(Path(workspace).resolve()):
+            raise ValueError("Editor context changed or expired; share the active editor again")
+        return {key: value for key, value in self.snapshot.items() if key != "expires_at"}
+
+    @synchronized
+    def assert_saved(self, workspace, path):
+        if self.session_id and time.monotonic() - self.last_seen > 12:
+            raise RuntimeError("Editor disconnected; reconnect and share before disk edits")
+        if str(Path(path).resolve()) in self.dirty_paths:
+            raise RuntimeError("Editor has unsaved changes in this file; save or merge them before disk edits")
+
+
+editor_context_service = EditorContextService()
+
+if __name__ == "__main__":
+    editor_context_service.token()
+    print(f"Pairing token is in {editor_context_service.token_path.resolve()} (local file; do not publish)")

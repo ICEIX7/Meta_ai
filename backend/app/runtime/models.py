@@ -50,6 +50,11 @@ class RuntimeProfileSelectRequest(BaseModel):
     profile: str
 
 
+class ProjectWorkspaceSelectRequest(BaseModel):
+    path: str
+    approved: bool = False
+
+
 class RuntimeModelHealthResponse(BaseModel):
     ok: bool
     provider: str
@@ -114,6 +119,10 @@ class WorkflowCreateRequest(BaseModel):
 
 class WorkflowRunRequest(BaseModel):
     approved: bool = False
+
+
+class LearnedRuleDecisionRequest(BaseModel):
+    approved: bool
 
 
 class KnowledgeEntityRequest(BaseModel):

@@ -1,6 +1,7 @@
 import pytest
 
 from app.tools.coding.tool import CodingTool
+from app.config.settings import settings
 
 
 @pytest.mark.asyncio
@@ -28,3 +29,8 @@ async def test_coding_tool_can_patch_and_rollback_after_approval(tmp_path):
     assert path.read_text() == "value = 2\n"
     await tool.execute({"action": "rollback", "path": "app.py"})
     assert path.read_text() == "value = 1\n"
+
+
+def test_coding_tool_uses_configured_project_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "project_workspace_path", str(tmp_path))
+    assert CodingTool().workspace == tmp_path.resolve()

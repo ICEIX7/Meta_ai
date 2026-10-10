@@ -10,10 +10,11 @@
 lsof -nP -iTCP:8000 -sTCP:LISTEN
 ```
 
-ปิดโปรเซสแบบปกติ:
+ปิดโปรเซสแบบปกติ โดยเช็กก่อนว่ามี PID จริง:
 
 ```bash
-kill $(lsof -tiTCP:8000 -sTCP:LISTEN)
+pids=$(lsof -tiTCP:8000 -sTCP:LISTEN)
+[ -n "$pids" ] && kill $pids || echo "พอร์ต 8000 ว่างอยู่"
 ```
 
 ตรวจว่าพอร์ตว่างแล้ว:
@@ -29,7 +30,8 @@ lsof -nP -iTCP:8000 -sTCP:LISTEN
 รอสัก 2-3 วินาที แล้วบังคับปิด:
 
 ```bash
-kill -9 $(lsof -tiTCP:8000 -sTCP:LISTEN)
+pids=$(lsof -tiTCP:8000 -sTCP:LISTEN)
+[ -n "$pids" ] && kill -9 $pids || echo "พอร์ต 8000 ว่างอยู่"
 ```
 
 ใช้ `kill -9` เฉพาะเมื่อคำสั่ง `kill` ปกติไม่สำเร็จ เพราะโปรเซสจะไม่มีโอกาสเก็บงานหรือปิดตัวอย่างเรียบร้อย
@@ -53,19 +55,50 @@ kill -9 12345
 ### Backend API: พอร์ต 8000
 
 ```bash
-kill $(lsof -tiTCP:8000 -sTCP:LISTEN)
+pids=$(lsof -tiTCP:8000 -sTCP:LISTEN)
+[ -n "$pids" ] && kill $pids || echo "พอร์ต 8000 ว่างอยู่"
+```
+
+NIVA Desktop อาจเลือกพอร์ตสำรองตั้งแต่ `8001` ถึง `8010` เมื่อพอร์ต `8000` มี backend รุ่นเก่าค้างอยู่ ตรวจทั้งหมดได้ด้วย:
+
+```bash
+for port in {8000..8010}; do
+  lsof -nP -iTCP:$port -sTCP:LISTEN
+done
+```
+
+ปิด backend ที่ค้างอยู่ในช่วงนี้แบบปกติ:
+
+```bash
+for port in {8000..8010}; do
+  pids=$(lsof -tiTCP:$port -sTCP:LISTEN)
+  if [ -n "$pids" ]; then
+    echo "กำลังปิดพอร์ต $port (PID: $pids)"
+    kill $pids
+  fi
+done
+```
+
+หลังจากนั้นรอ 2-3 วินาที แล้วตรวจอีกครั้ง หากไม่มีผลลัพธ์แปลว่าปิดเรียบร้อย:
+
+```bash
+for port in {8000..8010}; do
+  lsof -nP -iTCP:$port -sTCP:LISTEN
+done
 ```
 
 ### Frontend preview: พอร์ต 3000
 
 ```bash
-kill $(lsof -tiTCP:3000 -sTCP:LISTEN)
+pids=$(lsof -tiTCP:3000 -sTCP:LISTEN)
+[ -n "$pids" ] && kill $pids || echo "พอร์ต 3000 ว่างอยู่"
 ```
 
 ### Chrome remote debugging: พอร์ต 9222
 
 ```bash
-kill $(lsof -tiTCP:9222 -sTCP:LISTEN)
+pids=$(lsof -tiTCP:9222 -sTCP:LISTEN)
+[ -n "$pids" ] && kill $pids || echo "พอร์ต 9222 ว่างอยู่"
 ```
 
 ## ปิดหลายพอร์ตพร้อมกัน
@@ -92,3 +125,6 @@ sudo kill $(sudo lsof -tiTCP:8000 -sTCP:LISTEN)
 
 ก่อนปิดควรตรวจชื่อโปรเซสจาก `lsof` เสมอ เพื่อไม่ให้ปิดบริการอื่นที่บังเอิญใช้พอร์ตเดียวกัน
 
+## เปิด NIVA ใหม่
+
+หลังล้างพอร์ตแล้ว ให้ปิด NIVA Desktop ทั้งหมดและเปิดใหม่ แอปจะเริ่ม backend รุ่นปัจจุบันให้อัตโนมัติ ไม่จำเป็นต้องเปิด `uvicorn` เอง

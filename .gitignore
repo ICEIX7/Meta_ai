@@ -54,8 +54,10 @@ build/
 *.sqlite
 *.sqlite3
 *.db
+:memory:.ses
 backend/data/
 backend/models/
 
 # OS files
 .DS_Store
+.niva/

@@ -72,6 +72,22 @@ async def test_agent_run_falls_back_to_ask_for_empty_plan(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_agent_run_falls_back_to_answer_when_planner_json_is_malformed(monkeypatch):
+    async def malformed_plan(user: str):
+        raise ValueError("Expecting ',' delimiter")
+
+    async def fake_ask(self, user: str):
+        return f"asked safely: {user}"
+
+    monkeypatch.setattr(agent_module.planner_service, "plan", malformed_plan)
+    monkeypatch.setattr(AgentService, "ask", fake_ask)
+
+    result = await AgentService().run("อยากเขียน code")
+
+    assert result == "asked safely: อยากเขียน code"
+
+
+@pytest.mark.asyncio
 async def test_agent_run_falls_back_to_ask_for_plain_response_plan(monkeypatch):
     async def fake_plan(user: str):
         return Plan(
@@ -224,7 +240,7 @@ async def test_agent_execute_self_corrects_failed_results(monkeypatch):
                 capability="terminal",
                 actions=[
                     Action(
-                        type="terminal.run",
+                        type="browser.tabs",
                     )
                 ],
             )

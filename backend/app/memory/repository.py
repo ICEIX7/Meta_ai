@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.config.settings import settings
 from app.memory.models import LongTermMemory, MemoryMessage
+from app.memory.retrieval import normalize_text
 
 
 class MemoryRepository:
@@ -54,10 +55,31 @@ class MemoryRepository:
         metadata: dict | None = None,
     ) -> LongTermMemory:
         enriched_metadata = self._enrich_metadata(metadata or {})
+        normalized_content = content.strip()
+        fingerprint = str(enriched_metadata.get("fingerprint") or normalize_text(normalized_content))
+        enriched_metadata["fingerprint"] = fingerprint
+
+        existing = next(
+            (
+                item for item in reversed(self._long_term)
+                if item.account_id == str(enriched_metadata.get("account_id", "local"))
+                and item.memory_type == str(enriched_metadata.get("memory_type", "note"))
+                and str(item.metadata.get("fingerprint") or normalize_text(item.content)) == fingerprint
+            ),
+            None,
+        )
+        if existing is not None:
+            updated_metadata = {**existing.metadata, **enriched_metadata, "updated_at": datetime.now(UTC).isoformat()}
+            return self._replace(existing.model_copy(update={
+                "content": normalized_content,
+                "tags": sorted(set([*existing.tags, *(tags or [])])),
+                "metadata": updated_metadata,
+                "confidence": max(existing.confidence, float(updated_metadata.get("confidence", 1.0))),
+            }))
 
         memory = LongTermMemory(
             id=self._next_long_term_id,
-            content=content,
+            content=normalized_content,
             tags=tags or [],
             metadata=enriched_metadata,
             account_id=str(enriched_metadata.get("account_id", "local")),
@@ -74,6 +96,15 @@ class MemoryRepository:
         if self._persistent:
             self._persist_memory(memory)
 
+        return memory
+
+    def _replace(self, memory: LongTermMemory) -> LongTermMemory:
+        for index, current in enumerate(self._long_term):
+            if current.id == memory.id:
+                self._long_term[index] = memory
+                break
+        if self._persistent:
+            self._persist_memory(memory)
         return memory
 
     def long_term(

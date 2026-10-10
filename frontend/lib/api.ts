@@ -73,6 +73,30 @@ export function getRuntimeDiagnostics() {
   return request<RuntimeDiagnostics>("/runtime/diagnostics");
 }
 
+export type ProjectWorkspace = {
+  name: string;
+  path: string;
+  git: boolean;
+  last_opened_at: string;
+};
+
+export type ProjectWorkspacesResponse = {
+  current: string | null;
+  project?: ProjectWorkspace;
+  projects: ProjectWorkspace[];
+};
+
+export function getProjectWorkspaces() {
+  return request<ProjectWorkspacesResponse>("/runtime/projects");
+}
+
+export function selectProjectWorkspace(path: string) {
+  return request<ProjectWorkspacesResponse>(path ? "/runtime/projects/select" : "/runtime/projects/clear", {
+    method: "POST",
+    body: JSON.stringify({ path, approved: true }),
+  });
+}
+
 export function getProductReadiness() {
   return request<ProductReadiness>("/dashboard/readiness");
 }
@@ -92,14 +116,17 @@ export function runOSCommand(
 ) {
   return request<AIOSResult>("/os/run", {
     method: "POST",
-    body: JSON.stringify({ command, checkpoint, context, source }),
+    body: JSON.stringify({ command, checkpoint, context: { ...context, client_request_id: context.client_request_id || crypto.randomUUID() }, source }),
   });
 }
 
 export type ExecutionEvent = {
-  event: "started" | "planning" | "verified" | "completed" | "failed" | "cancelled" | "closed";
+  event: "started" | "planning" | "progress" | "verified" | "completed" | "failed" | "cancelled" | "closed";
   run_id: string;
+  step_id?: string;
   label?: string;
+  detail?: string;
+  status?: "running" | "success" | "failed";
   ok?: boolean;
   error?: string;
   result?: AIOSResult;
@@ -139,6 +166,10 @@ export async function streamOSCommand(
 
 export function cancelOSCommand(runId: string) {
   return request<{ ok: boolean }>(`/os/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+}
+
+export function getEditorContext() {
+  return request<{available: boolean; id?: string; workspace?: string; path?: string; language?: string; dirty?: boolean}>("/editor/current");
 }
 
 export function getRuntimeModels() {
@@ -188,6 +219,12 @@ export function runVoiceCommand(transcript: string, checkpoint: boolean) {
   });
 }
 
+export function saveVoiceCorrection(heard: string, correct: string) {
+  return request<{ ok: boolean; id: number }>("/runtime/voice/corrections", {
+    method: "POST", body: JSON.stringify({ heard, correct, approved: true }),
+  });
+}
+
 export async function transcribeVoice(audio: Blob) {
   type VoiceTranscription = {
     text: string;
@@ -195,7 +232,12 @@ export async function transcribeVoice(audio: Blob) {
     provider?: string;
     agreement?: number;
     confidence?: number;
+    confidence_kind?: string;
+    voice_decision?: "discard" | "repeat" | "accept";
     needs_confirmation?: boolean;
+    no_speech?: boolean;
+    rejection_reason?: string;
+    vad?: { verified?: boolean; speech?: boolean; speech_ms?: number; reason?: string };
     candidates?: Array<{ provider: string; text: string }>;
   };
 

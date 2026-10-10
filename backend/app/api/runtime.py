@@ -3,6 +3,8 @@ import base64
 import binascii
 from app.config.settings import settings
 from fastapi import HTTPException
+from pydantic import BaseModel, Field
+from app.memory.service import memory_service
 
 from app.ai_os.models import AIOSResult
 from app.runtime.models import DesktopAppRequest
@@ -13,11 +15,13 @@ from app.runtime.models import RuntimeModelSelectResponse
 from app.runtime.models import RuntimeModelHealthResponse
 from app.runtime.models import RuntimeModelsResponse
 from app.runtime.models import RuntimeProfileSelectRequest
+from app.runtime.models import ProjectWorkspaceSelectRequest
 from app.runtime.models import VisionAnalyzeRequest
 from app.runtime.models import VisionAnalyzeResponse
 from app.runtime.models import VoiceCommandRequest
 from app.runtime.models import WorkflowCreateRequest
 from app.runtime.models import WorkflowRunRequest
+from app.runtime.models import LearnedRuleDecisionRequest
 from app.runtime.models import KnowledgeEntityRequest
 from app.runtime.models import KnowledgeEdgeRequest
 from app.runtime.models import BrowserObservationRequest
@@ -34,8 +38,55 @@ from app.multi_agent import AgentTask, multi_agent_orchestrator
 from app.permissions import audit_log
 from app.privacy import privacy_service
 from app.voice import asr_service
+from app.rules.learner import rule_learner
+from app.runtime.workspaces import workspace_service
 
 router = APIRouter()
+
+
+class VoiceCorrectionRequest(BaseModel):
+    heard: str = Field(min_length=1, max_length=200)
+    correct: str = Field(min_length=1, max_length=200)
+    approved: bool = False
+
+
+@router.post("/voice/corrections")
+async def runtime_save_voice_correction(data: VoiceCorrectionRequest):
+    if not data.approved:
+        raise HTTPException(status_code=403, detail="Owner confirmation required")
+    heard, correct = data.heard.strip(), data.correct.strip()
+    if not heard or not correct or heard == correct:
+        raise HTTPException(status_code=400, detail="Provide distinct non-empty terms")
+    memory = memory_service.remember(
+        f"ถ้าได้ยิน {heard} ให้เข้าใจว่าเป็น {correct}",
+        tags=["asr_correction", "user_feedback"],
+        metadata={"memory_type": "asr_correction", "heard": heard, "correct": correct,
+                  "source": "owner_confirmed_dictionary", "verified": True},
+    )
+    return {"ok": True, "id": memory.id}
+
+
+@router.get("/projects")
+async def runtime_projects():
+    return workspace_service.state()
+
+
+@router.post("/projects/select")
+async def runtime_select_project(data: ProjectWorkspaceSelectRequest):
+    try:
+        return workspace_service.select(data.path, approved=data.approved)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/projects/clear")
+async def runtime_clear_project(data: ProjectWorkspaceSelectRequest):
+    try:
+        return workspace_service.select("", approved=data.approved)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.post("/voice/transcribe")
@@ -91,12 +142,30 @@ async def runtime_run_workflow(workflow_id: str, data: WorkflowRunRequest):
 
 @router.get("/evaluation")
 async def runtime_evaluation():
-    return evaluation_service.run()
+    routing = evaluation_service.run()
+    return {
+        **routing,
+        "routing": routing,
+        "project": evaluation_service.run_project(workspace_service.state().get("current") or "."),
+    }
 
 
 @router.get("/timeline")
 async def runtime_timeline(query: str = "", limit: int = 100):
     return {"events": intelligence_store.timeline(min(max(limit, 1), 500), query)}
+
+
+@router.get("/learned-rules")
+async def runtime_learned_rules(status: str | None = None):
+    return {"rules": intelligence_store.learned_rules(status=status)}
+
+
+@router.post("/learned-rules/{rule_id}/decision")
+async def runtime_decide_learned_rule(rule_id: str, data: LearnedRuleDecisionRequest):
+    try:
+        return rule_learner.decide(rule_id, data.approved)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/attention")

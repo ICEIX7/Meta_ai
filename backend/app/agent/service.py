@@ -26,24 +26,28 @@ class AgentService:
         user: str,
         guidance: str = "",
         history: list[MemoryMessage] | None = None,
+        include_relevant_context: bool = True,
     ) -> str:
 
         # A request-scoped history keeps separate UI chats isolated. The global
         # in-process history is retained only for legacy callers that do not
         # provide their own conversation.
         prompt_history = memory_service.recent() if history is None else history
-        relevant = memory_service.relevant(user)
+        relevant = memory_service.relevant(user) if include_relevant_context else []
         if relevant:
             memory_context = "\n".join(
-                f"- {item.content} (confidence={item.confidence:.2f})"
+                f"- [{item.memory_type}/{item.topic}] {item.content} (confidence={item.confidence:.2f}, source={item.metadata.get('source', 'unknown')}, verified={item.metadata.get('verified', False)}, recorded_at={item.metadata.get('recorded_at', item.created_at)})"
                 for item in relevant
             )
             guidance = "\n".join(filter(None, [
                 guidance,
-                "Relevant long-term memory. Use only when it helps; newer user instructions override it:",
+                "Relevant typed memory selected by topic. Use only when it directly helps answer the latest message. "
+                "Task/temporary/episodic memories from another subject must never steer this answer. "
+                "Memory is evidence of a saved claim, not proof it is true. Do not describe unverified claims as verified facts. "
+                "Newer user instructions override every memory:",
                 memory_context,
             ]))
-        entities = intelligence_store.relevant_entities(user)
+        entities = intelligence_store.relevant_entities(user) if include_relevant_context else []
         if entities:
             graph_context = "\n".join(
                 f"- {item['name']} [{item['kind']}]: {item['properties']}"
@@ -79,7 +83,9 @@ class AgentService:
 
         reflection = agent_reflection.reflect(results)
 
-        if reflection.should_retry:
+        retry_safe = {"browser.tabs", "browser.active_tab", "coding.inspect", "coding.search", "coding.diff",
+                      "project.index", "project.context", "project.architecture", "project.status", "system.metrics"}
+        if reflection.should_retry and all(action.type in retry_safe for task in plan.tasks for action in task.actions):
             corrected_plan = agent_self_correction.correct(
                 plan,
                 reflection,
@@ -95,8 +101,12 @@ class AgentService:
         self,
         user: str,
     ):
-
-        plan = await planner_service.plan(user)
+        try:
+            plan = await planner_service.plan(user)
+        except (ValueError, TypeError):
+            # Local models occasionally emit almost-JSON plans. A malformed
+            # planning envelope must not turn a normal request into a hard error.
+            return await self.ask(user)
 
         if len(plan.tasks) == 0:
             return await self.ask(user)

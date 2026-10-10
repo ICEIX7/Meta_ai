@@ -26,12 +26,14 @@ class PlannerPrompt:
         lines = []
 
         for metadata in self.registry.metadata_map.values():
+            tool = self.registry.get(metadata.name)
+            input_schema = getattr(tool, "schema", None) or metadata.input_schema
             lines.append(
                 f"""Tool: {metadata.name}
         Capability: {metadata.capability}
         Description: {metadata.description}
         Input:
-        {metadata.input_schema}
+        {input_schema}
         Output:
         {metadata.output_schema}
         """

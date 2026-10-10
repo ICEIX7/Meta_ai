@@ -1,3 +1,5 @@
+import asyncio
+
 from app.context.context import AIContext
 
 from app.context.scanners.desktop import DesktopScanner
@@ -20,9 +22,9 @@ class ContextManager:
         self,
     ) -> AIContext:
 
-        desktop = await self.desktop.scan()
-
-        browser = await self.browser.scan()
+        desktop, browser = await asyncio.gather(
+            self.desktop.scan(), self.browser.scan(),
+        )
 
         return AIContext(
             desktop=desktop,

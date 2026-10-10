@@ -13,11 +13,13 @@ contextBridge.exposeInMainWorld("nivaDesktop", {
   pickFiles: () => ipcRenderer.invoke("niva:pick-files"),
   pickImages: () => ipcRenderer.invoke("niva:pick-images"),
   pickFolder: () => ipcRenderer.invoke("niva:pick-folder"),
+  pickProject: () => ipcRenderer.invoke("niva:pick-project"),
   runCommand: (payload) => ipcRenderer.invoke("niva:run-command", payload),
   listApprovals: () => ipcRenderer.invoke("niva:list-approvals"),
   decideApproval: (payload) => ipcRenderer.invoke("niva:decide-approval", payload),
   openExternal: (url) => ipcRenderer.invoke("niva:open-external", url),
   browserAction: (payload) => ipcRenderer.invoke("niva:browser-action", payload),
+  cancelDesktopRun: (runId) => ipcRenderer.invoke("niva:cancel-desktop-run", runId),
   desktopAction: (payload) => ipcRenderer.invoke("niva:desktop-action", payload),
   getSocialNotifications: () => ipcRenderer.invoke("niva:get-social-notifications"),
   setSocialNotifications: (enabled) => ipcRenderer.invoke("niva:set-social-notifications", enabled),
@@ -27,6 +29,7 @@ contextBridge.exposeInMainWorld("nivaDesktop", {
   stopSpeaking: () => ipcRenderer.invoke("niva:stop-speaking"),
   voiceDiagnostic: (payload) => ipcRenderer.invoke("niva:voice-diagnostic", payload),
   batteryStatus: () => ipcRenderer.invoke("niva:battery-status"),
+  systemTemperature: () => ipcRenderer.invoke("niva:system-temperature"),
   suppressFullChargeNag: () => ipcRenderer.invoke("niva:suppress-full-charge-nag"),
   setLowPowerMode: (enabled) => ipcRenderer.invoke("niva:set-low-power-mode", enabled),
   listReminders: () => ipcRenderer.invoke("niva:list-reminders"),
@@ -40,6 +43,7 @@ contextBridge.exposeInMainWorld("nivaDesktop", {
   matchBiometric: (payload) => ipcRenderer.invoke("niva:biometric-match", payload),
   clearBiometrics: () => ipcRenderer.invoke("niva:biometric-clear"),
   desktopContext: () => ipcRenderer.invoke("niva:desktop-context"),
+  setContextAwareness: (enabled) => ipcRenderer.invoke("niva:context-awareness", enabled),
   routineStatus: () => ipcRenderer.invoke("niva:routine-status"),
   listDailyPlans: () => ipcRenderer.invoke("niva:list-daily-plans"),
   createDailyPlan: (payload) => ipcRenderer.invoke("niva:create-daily-plan", payload),
@@ -66,7 +70,10 @@ contextBridge.exposeInMainWorld("nivaDesktop", {
     return () => ipcRenderer.removeListener("niva:stop-speak", listener);
   },
   onSpeechState: (callback) => {
-    const listener = (_event, payload) => callback(Boolean(payload?.speaking));
+    const listener = (_event, payload) => callback({
+      speaking: Boolean(payload?.speaking),
+      text: String(payload?.text || ""),
+    });
     ipcRenderer.on("niva:speech-state", listener);
     return () => ipcRenderer.removeListener("niva:speech-state", listener);
   },

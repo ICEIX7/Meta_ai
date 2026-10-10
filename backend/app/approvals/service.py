@@ -10,11 +10,15 @@ class ApprovalService:
         self,
         request: ApprovalCreateRequest,
     ) -> ApprovalItem:
+        from app.executor.safety import run_scope
+        scope = run_scope.get()
         item = ApprovalItem(
             title=request.title,
             description=request.description,
             actions=request.actions,
             source=request.source,
+            workspace=scope.workspace if scope else "",
+            editor_snapshot_id=scope.editor_snapshot_id if scope else "",
         )
         self._items.append(item)
         return item
@@ -38,6 +42,8 @@ class ApprovalService:
         approved: bool,
     ) -> ApprovalItem:
         item = self._find(approval_id)
+        if item.status != "pending":
+            raise ValueError("Approval has already been resolved")
         item.status = "approved" if approved else "rejected"
         return item
 

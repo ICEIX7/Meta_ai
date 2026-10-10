@@ -2,6 +2,11 @@
 name: NIVA
 description: Focused dark conversation interface for a private macOS AI assistant.
 colors:
+  desktop-graphite: "#101012"
+  desktop-toolbar: "#151517"
+  desktop-composer: "#1b1b1f"
+  desktop-context: "#e0c58f"
+  desktop-mode: "#b8e4d0"
   command-bg: "#090b0a"
   shell-bg: "#090b0a"
   panel-bg: "#141714"

@@ -15,7 +15,10 @@ router = APIRouter()
 
 @router.post("/run/stream")
 async def run_command_stream(data: AIOSCommandRequest):
-    session = execution_stream_service.create(data.command)
+    try:
+        session = execution_stream_service.create(data.command, str(data.context.get("client_request_id") or "")[:100])
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     session.task = asyncio.create_task(execution_stream_service.run(
         session,
         checkpoint=data.checkpoint,

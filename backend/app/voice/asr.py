@@ -1,4 +1,9 @@
 import asyncio
+from array import array
+import io
+import math
+import sys
+import wave
 from difflib import SequenceMatcher
 from pathlib import Path
 import re
@@ -9,9 +14,11 @@ import httpx
 
 from app.config.settings import settings
 from app.memory.service import memory_service
+from app.voice.vad import speech_detector
 
 
 class ASRService:
+    ACCEPTANCE_SCORE = 0.8
     _phrase_replacements = (
         (r"\b(?:neva|niva)\b", "NIVA"),
         (r"(?:นี่ว่า|นี้ว่า|นีวะ|นิวา)", "นีว่า"),
@@ -29,6 +36,23 @@ class ASRService:
     )
 
     async def transcribe(self, audio: bytes, content_type: str) -> dict:
+        if settings.voice_vad_enabled:
+            evidence = await asyncio.to_thread(speech_detector.analyze, audio)
+            if not evidence.get("verified") or not evidence.get("speech"):
+                return {**self._no_speech(str(evidence.get("reason"))), "vad": evidence, "voice_decision": "discard"}
+            result = await self._transcribe(audio, content_type)
+            score = result.get("confidence")
+            unclear = (result.get("needs_confirmation") or not result.get("text", "").strip()
+                       or not isinstance(score, (int, float)) or not math.isfinite(score)
+                       or score < self.ACCEPTANCE_SCORE)
+            decision = "discard" if result.get("no_speech") else "repeat" if unclear else "accept"
+            return {**result, "vad": evidence, "voice_decision": decision}
+        # Without verified acoustic evidence, never authorize automatic submission.
+        return {**await self._transcribe(audio, content_type), "voice_decision": "discard"}
+
+    async def _transcribe(self, audio: bytes, content_type: str) -> dict:
+        if self._is_quiet_pcm(audio):
+            return self._no_speech("acoustic_silence")
         candidates: list[dict[str, str]] = []
         errors: list[str] = []
 
@@ -37,12 +61,17 @@ class ASRService:
         if settings.typhoon_api_key and settings.asr_fast_path_enabled:
             try:
                 typhoon_text = self.normalize(await self._typhoon(audio, content_type))
+                candidates.append({"provider": "typhoon", "text": typhoon_text})
                 if typhoon_text:
-                    candidates.append({"provider": "typhoon", "text": typhoon_text})
                     # Text-shape quality alone cannot prove that the words match
                     # the audio. Only skip the local verifier for exceptionally
                     # strong output; otherwise compare providers when available.
-                    if not whisper_available and not self._needs_verification(typhoon_text) and self._quality_confidence(typhoon_text) >= 0.96:
+                    if (
+                        not whisper_available
+                        and not self._needs_verification(typhoon_text)
+                        and not self._looks_like_silence_hallucination(typhoon_text)
+                        and self._quality_confidence(typhoon_text) >= 0.96
+                    ):
                         return self._build_result(candidates)
             except Exception as exc:
                 errors.append(f"typhoon: {exc}")
@@ -74,9 +103,60 @@ class ASRService:
 
         usable = [{**item, "text": self.normalize(item["text"])} for item in candidates if item.get("text", "").strip()]
         if not usable:
+            if candidates and not errors:
+                return self._no_speech("empty_transcript")
             reason = "; ".join(errors) or "No ASR provider is configured"
             raise RuntimeError(reason)
-        return self._build_result(usable)
+        non_hallucinated = [item for item in usable if not self._looks_like_silence_hallucination(item["text"])]
+        if not non_hallucinated:
+            return {
+                "text": "",
+                "model": "silence-filter",
+                "provider": "silence-filter",
+                "candidates": usable,
+                "agreement": self._candidate_agreement(usable),
+                "confidence": 0.0,
+                "needs_confirmation": False,
+                "no_speech": True,
+                "rejection_reason": "repetitive_hallucination",
+                "fallback_available": self._whisper_available(),
+            }
+        return self._build_result(non_hallucinated)
+
+    def _no_speech(self, reason: str) -> dict:
+        return {"text": "", "model": "silence-filter", "provider": "silence-filter",
+                "candidates": [], "agreement": 0.0, "confidence": 0.0,
+                "needs_confirmation": False, "no_speech": True,
+                "rejection_reason": reason, "fallback_available": self._whisper_available()}
+
+    @staticmethod
+    def _is_quiet_pcm(audio: bytes) -> bool:
+        # Conservative preflight for the desktop's PCM WAV; other codecs still
+        # go to the provider's decoder. Remove DC before measuring each frame.
+        try:
+            with wave.open(io.BytesIO(audio), "rb") as source:
+                if source.getsampwidth() != 2 or source.getcomptype() != "NONE":
+                    return False
+                rate, channels = source.getframerate(), source.getnchannels()
+                samples = array("h", source.readframes(source.getnframes()))
+        except (wave.Error, EOFError):
+            return False
+        if sys.byteorder != "little":
+            samples.byteswap()
+        frame_size = max(channels, int(rate * 0.02) * channels)
+        active_samples = 0
+        for offset in range(0, len(samples), frame_size):
+            frame = samples[offset:offset + frame_size]
+            if not frame:
+                continue
+            energy = 0.0
+            for channel in range(channels):
+                values = frame[channel::channels]
+                mean = sum(values) / len(values)
+                energy += sum((value - mean) ** 2 for value in values)
+            if math.sqrt(energy / len(frame)) / 32768 >= 0.0015:
+                active_samples += len(frame)
+        return active_samples / max(1, rate * channels) < 0.12
 
     def _build_result(self, usable: list[dict[str, str]]) -> dict:
         selected = self._select_candidate(usable)
@@ -91,7 +171,10 @@ class ASRService:
             "candidates": usable,
             "agreement": agreement,
             "confidence": confidence,
-            "needs_confirmation": confidence < 0.68 or (len(usable) > 1 and agreement < 0.58),
+            "confidence_kind": "heuristic_quality_not_probability",
+            "acceptance_score": self.ACCEPTANCE_SCORE,
+            "needs_confirmation": confidence < self.ACCEPTANCE_SCORE or (len(usable) > 1 and agreement < 0.58)
+            or (len(usable) == 1 and self._is_ambiguous_acknowledgement(selected["text"])),
             "fallback_available": self._whisper_available(),
         }
 
@@ -147,7 +230,13 @@ class ASRService:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            _, stderr = await asyncio.wait_for(process.communicate(), timeout=settings.asr_timeout_seconds)
+            try:
+                _, stderr = await asyncio.wait_for(process.communicate(), timeout=settings.asr_timeout_seconds)
+            except (TimeoutError, asyncio.CancelledError):
+                if process.returncode is None:
+                    process.kill()
+                await process.communicate()
+                raise
             if process.returncode != 0:
                 raise RuntimeError(stderr.decode("utf-8", errors="replace")[-500:])
             transcript = output.with_suffix(".txt")
@@ -202,7 +291,7 @@ class ASRService:
     def _quality(text: str) -> tuple[int, int, int]:
         replacement_marks = text.count("�")
         cjk_contamination = len(re.findall(r"[\u3400-\u9FFF]", text))
-        thai_or_latin = len(re.findall(r"[A-Za-z\u0E00-\u0E7F]", text))
+        thai_or_latin = len(re.findall(r"[A-Za-z0-9\u0E00-\u0E7F]", text))
         # Command words are not evidence that a transcript matches the audio.
         # Prefer clean supported scripts, then let provider agreement and the
         # deterministic provider tie-break decide between otherwise valid text.
@@ -213,6 +302,8 @@ class ASRService:
         compact = "".join(text.split())
         if not compact:
             return 0.0
+        if re.fullmatch(r"[0-9]+(?:[.:][0-9]+)?%?", compact):
+            return 0.88
         score = 0.9
         if len(compact) < 3:
             score -= 0.35
@@ -220,7 +311,7 @@ class ASRService:
             score -= 0.45
         if re.search(r"[\u3400-\u9FFF]", text):
             score -= 0.4
-        if not re.search(r"[A-Za-z\u0E00-\u0E7F]", text):
+        if not re.search(r"[A-Za-z0-9\u0E00-\u0E7F]", text):
             score -= 0.55
         if len(text) > 220:
             score -= 0.2
@@ -232,16 +323,47 @@ class ASRService:
         return max(0.0, min(1.0, score))
 
     @staticmethod
+    def _is_ambiguous_acknowledgement(text: str) -> bool:
+        compact = re.sub(r"[^a-z]+", " ", text.lower()).strip()
+        return bool(re.fullmatch(r"(?:yeah|yes|yep|okay|ok|uh|um|hmm|thanks|thank you)", compact))
+
+    @staticmethod
+    def _looks_like_silence_hallucination(text: str) -> bool:
+        """Reject phrase loops commonly produced when ASR receives silence or steady noise."""
+        normalized = re.sub(r"[^a-z0-9\u0E00-\u0E7F]+", " ", text.lower()).strip()
+        words = normalized.split()
+        if len(words) < 8:
+            return False
+
+        # A repeated sentence can still have a healthy unique-word ratio, so
+        # detect recurring word windows in addition to generic vocabulary reuse.
+        for width in range(min(12, len(words) // 2), 3, -1):
+            windows = [tuple(words[index:index + width]) for index in range(len(words) - width + 1)]
+            if len(windows) - len(set(windows)) >= 2:
+                return True
+
+        unique_ratio = len(set(words)) / len(words)
+        return len(words) >= 18 and unique_ratio < 0.38
+
+    @staticmethod
     def _needs_verification(text: str) -> bool:
         compact = "".join(text.split())
+        if re.fullmatch(r"[0-9]+(?:[.:][0-9]+)?%?", compact):
+            return False
         has_cjk = bool(re.search(r"[\u3400-\u9FFF]", text))
-        has_supported_script = bool(re.search(r"[A-Za-z\u0E00-\u0E7F]", text))
+        has_supported_script = bool(re.search(r"[A-Za-z0-9\u0E00-\u0E7F]", text))
         suspicious_code_switch = bool(re.search(
             r"ลิมิก|รีมิก|ออฟฟิเชียล|สปอติฟ|ดิสคอ|ยูทูปมิวซิก|วีเอสโค|กูเกิ้ลโคม|กูเกิลโคม",
             text,
             re.IGNORECASE,
         ))
-        return len(compact) < 3 or has_cjk or not has_supported_script or suspicious_code_switch
+        return (
+            len(compact) < 3
+            or has_cjk
+            or not has_supported_script
+            or suspicious_code_switch
+            or ASRService._looks_like_silence_hallucination(text)
+        )
 
 
 asr_service = ASRService()

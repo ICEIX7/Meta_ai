@@ -47,7 +47,95 @@ class IntelligenceStore:
                     summary TEXT NOT NULL, metadata TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS learned_rules (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                    trigger TEXT NOT NULL UNIQUE, intent TEXT NOT NULL,
+                    actions TEXT NOT NULL, priority INTEGER NOT NULL,
+                    confidence REAL NOT NULL, observations INTEGER NOT NULL,
+                    successful_observations INTEGER NOT NULL,
+                    status TEXT NOT NULL, risk TEXT NOT NULL,
+                    source TEXT NOT NULL, created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
             """)
+
+    @staticmethod
+    def _decode_json(value: str, fallback: Any):
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return fallback
+
+    @classmethod
+    def _learned_rule(cls, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["actions"] = cls._decode_json(item.get("actions", "[]"), [])
+        return item
+
+    def upsert_learned_rule(
+        self, *, trigger: str, intent: str, actions: list[dict[str, Any]],
+        risk: str, source: str = "verified_execution", confidence: float = 0.0,
+    ) -> dict[str, Any]:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM learned_rules WHERE trigger = ?", (trigger,)).fetchone()
+            # Approval applies to exact actions, not to any future replacement
+            # the model might propose for the same words.
+            if row and (json.loads(row["actions"]) != actions or row["intent"] != intent or row["risk"] != risk):
+                row = None
+            observations = int(row["observations"]) + 1 if row else 1
+            successes = int(row["successful_observations"]) + 1 if row else 1
+            if row and row["status"] in {"active", "rejected", "disabled", "pending_approval"}:
+                status = row["status"]
+            elif successes >= 3:
+                status = "pending_approval"
+            else:
+                status = "candidate"
+            rule_id = row["id"] if row else str(uuid.uuid4())
+            created_at = row["created_at"] if row else now
+            name = f"learned:{intent}:{rule_id[:8]}"
+            db.execute(
+                """INSERT OR REPLACE INTO learned_rules
+                (id, name, trigger, intent, actions, priority, confidence, observations,
+                 successful_observations, status, risk, source, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (rule_id, name, trigger, intent, json.dumps(actions, ensure_ascii=False), 400,
+                 max(float(confidence), float(row["confidence"]) if row else 0.0),
+                 observations, successes, status, risk, source, created_at, now),
+            )
+            saved = db.execute("SELECT * FROM learned_rules WHERE id = ?", (rule_id,)).fetchone()
+        return self._learned_rule(saved)
+
+    def learned_rules(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            if status:
+                rows = db.execute(
+                    "SELECT * FROM learned_rules WHERE status = ? ORDER BY updated_at DESC", (status,),
+                ).fetchall()
+            else:
+                rows = db.execute("SELECT * FROM learned_rules ORDER BY updated_at DESC").fetchall()
+        return [self._learned_rule(row) for row in rows]
+
+    def find_active_learned_rule(self, trigger: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM learned_rules WHERE trigger = ? AND status = 'active'", (trigger,),
+            ).fetchone()
+        return self._learned_rule(row) if row else None
+
+    def set_learned_rule_status(self, rule_id: str, status: str) -> dict[str, Any]:
+        if status not in {"candidate", "shadow", "pending_approval", "active", "rejected", "disabled"}:
+            raise ValueError(f"Invalid learned rule status: {status}")
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM learned_rules WHERE id = ?", (rule_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Unknown learned rule id: {rule_id}")
+            db.execute(
+                "UPDATE learned_rules SET status = ?, updated_at = ? WHERE id = ?",
+                (status, datetime.now(UTC).isoformat(), rule_id),
+            )
+            saved = db.execute("SELECT * FROM learned_rules WHERE id = ?", (rule_id,)).fetchone()
+        return self._learned_rule(saved)
 
     def save_workflow(self, name: str, steps: list[dict[str, Any]], trigger: str | None = None):
         item = {"id": str(uuid.uuid4()), "name": name, "trigger": trigger, "steps": steps,

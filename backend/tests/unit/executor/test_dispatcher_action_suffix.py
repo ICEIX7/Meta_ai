@@ -70,7 +70,7 @@ async def test_dispatcher_maps_bare_coding_action_to_coding_tool():
     dispatcher = ExecutorDispatcher()
     dispatcher.tool_registry = registry
 
-    result = await dispatcher.dispatch(Action(type="write", input={"path": "README.md"}))
+    result = await dispatcher.dispatch(Action(type="inspect", input={"path": "."}))
 
     assert result.status == ExecutorStatus.SUCCESS
-    assert result.output == "{'path': 'README.md', 'action': 'write'}"
+    assert result.output == "{'path': '.', 'action': 'inspect'}"

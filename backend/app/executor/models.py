@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ExecutorStatus(str, Enum):
@@ -16,3 +16,5 @@ class ExecutorResult(BaseModel):
     output: Any = None
 
     error: str | None = None
+
+    verification: dict[str, Any] = Field(default_factory=dict)

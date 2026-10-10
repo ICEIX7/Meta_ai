@@ -1,0 +1,273 @@
+/* Desktop surface: graphite workspace with mint actions and cool context accents. */
+.niva-focus-shell {
+  font-family: -apple-system, BlinkMacSystemFont, "Thonburi", "Noto Sans Thai", "Segoe UI", sans-serif;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+  --background: 240 7% 6%;
+  --foreground: 0 0% 94%;
+  --popover: 240 5% 12%;
+  --popover-foreground: 0 0% 94%;
+  --border: 240 5% 23%;
+  --muted-foreground: 240 4% 66%;
+  background: #101012;
+}
+.niva-focus-shell .niva-chat-workspace {
+  display: flex;
+  flex-direction: column;
+  background: #101012;
+}
+.niva-focus-shell .niva-chat-body { flex: 1 1 0; min-height: 0; }
+.niva-focus-shell .niva-chat-composer,
+.niva-focus-shell .niva-chat-topbar,
+.niva-focus-shell .niva-voice-status { flex: 0 0 auto; }
+.niva-focus-shell .niva-chat-composer { align-self: center; }
+.niva-focus-shell .niva-chat-topbar {
+  min-height: 68px;
+  gap: 18px;
+  background: #151517;
+  border-color: #2b2b30;
+  backdrop-filter: none;
+}
+.niva-desktop-identity { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
+.niva-desktop-identity .niva-logo-mark { width: 25px; height: 25px; }
+.niva-desktop-identity strong { font-size: 15px; letter-spacing: 0; }
+.niva-desktop-identity > span { color: #9999a3; font-size: 9px; }
+.niva-focus-shell .niva-chat-title-menu { margin-right: auto; min-width: 0; }
+.niva-focus-shell .niva-chat-title-button { color: #b8b8c1; max-width: 240px; font-size: 12px; }
+.niva-focus-shell .niva-chat-topbar-actions { gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
+.niva-focus-shell .niva-chat-topbar-actions button { border-color: #35353b; border-radius: 6px; }
+.niva-focus-shell .niva-chat-body-empty { padding-bottom: 32px; }
+.niva-focus-shell .niva-chat-empty-state { gap: 16px; }
+.niva-focus-shell .niva-greeting-mark { width: 64px; height: 64px; background: transparent; border: 0; }
+.niva-focus-shell .niva-greeting-mark .niva-logo-mark { width: 54px; height: 54px; }
+.niva-focus-shell .niva-chat-empty-state h2 {
+  font-family: inherit;
+  font-size: 38px;
+  font-weight: 650;
+  color: #f2f2f5;
+}
+.niva-focus-shell .niva-chat-empty-state p { font-size: 16px; color: #a4a4af; }
+.niva-focus-shell .niva-chat-composer {
+  width: min(900px, calc(100% - 40px));
+  padding: 14px;
+  background: #1b1b1f;
+  border: 1px solid #3b3b43;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.niva-focus-shell .niva-chat-composer:focus-within { border-color: #6a9c83; }
+.niva-focus-shell .niva-chat-input { font-family: inherit; font-size: 15px; min-height: 76px; }
+.niva-focus-shell .niva-composer-row { border-color: #33333b; padding-top: 10px; }
+.niva-focus-shell .niva-project-context { border-color: #33333b; }
+.niva-focus-shell .niva-project-context { flex-wrap: wrap; }
+.niva-focus-shell .niva-project-context > .niva-settings-toggle { width: auto; flex: 0 0 auto; border: 0; padding: 4px 9px; color: #f2f5f3; }
+.niva-focus-shell .niva-project-context > .niva-settings-toggle small { color: #8f9a94; }
+.niva-focus-shell .niva-project-context > .niva-settings-toggle[aria-checked="true"] small { color: #43d887; }
+.niva-focus-shell .niva-project-device { max-width: 240px; }
+.niva-focus-shell .niva-project-device span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.niva-focus-shell .niva-project-trigger { color: #e0c58f; }
+.niva-focus-shell .niva-assistant-mode-trigger { color: #b8e4d0; }
+.niva-focus-shell .niva-assistant-mode-menu { background: #202025; color: #eeeef2; border-color: #41414a; }
+.niva-focus-shell .niva-assistant-mode-option { color: #f2f5f3; }
+.niva-focus-shell .niva-assistant-mode-option small { color: #8f9a94; }
+.niva-focus-shell .niva-assistant-mode-option.is-active { background: #1a241f; color: #b8e4d0; }
+.niva-focus-shell .niva-assistant-mode-option:focus-visible { outline: 2px solid #43d887; outline-offset: -2px; }
+.niva-focus-shell .niva-project-device { color: #a4a4af; }
+.niva-focus-shell .niva-send-button { border-radius: 6px; width: 42px; height: 42px; flex-shrink: 0; }
+.niva-focus-shell .niva-user-message { background: #222227; border-color: #36363e; }
+.niva-focus-shell .niva-user-message-text,
+.niva-focus-shell .niva-message-content { font-family: inherit; font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }
+.niva-focus-shell .niva-assistant-mark { background: transparent; border: 0; }
+.niva-focus-shell .niva-message-time { color: #90909d; font-size: 10px; }
+.niva-focus-shell .niva-execution-trace { background: #17171a; border-color: #33333a; border-radius: 6px; }
+.niva-focus-shell .niva-execution-trace header { border-color: #33333a; }
+.niva-focus-shell .niva-execution-trace li small { color: #a2a2ae; }
+.niva-focus-shell .niva-project-menu,
+.niva-focus-shell .niva-model-picker,
+.niva-focus-shell .niva-chat-session-menu { background: #202025; color: #eeeef2; border-color: #41414a; }
+.niva-focus-shell button:focus-visible { outline: 2px solid #7ed9ad; outline-offset: 3px; }
+.niva-focus-shell {
+  --desktop-panel: #1b1b1f;
+  --desktop-line: #34343b;
+  --desktop-text: #eeeef2;
+  --desktop-secondary: #aaaab6;
+  --desktop-accent: #7ed9ad;
+  --desktop-context: #a9c8ed;
+  --desktop-ease: cubic-bezier(.22, 1, .36, 1);
+}
+.niva-focus-shell .niva-chat-topbar {
+  min-height: 72px;
+  padding-inline: 104px 24px;
+  z-index: 100;
+  gap: 16px;
+  background: #141416;
+}
+.niva-desktop-identity strong { font-size: 17px; }
+.niva-desktop-identity > span { border-left: 1px solid var(--desktop-line); padding-left: 9px; }
+.niva-work-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  color: var(--desktop-secondary);
+  font-size: 11px;
+}
+.niva-work-state > span { width: 6px; height: 6px; border-radius: 50%; background: var(--desktop-accent); }
+.niva-work-state.is-working > span { animation: niva-work-pulse 1.4s ease-in-out infinite; }
+.niva-focus-shell .niva-chat-title-button { border-left: 1px solid var(--desktop-line); border-radius: 0; padding-left: 16px; }
+.niva-focus-shell .niva-chat-topbar-actions { flex-wrap: nowrap; gap: 6px; }
+.niva-focus-shell .niva-chat-topbar-actions .niva-dnd-switch {
+  width: 34px; height: 34px; min-width: 34px; padding: 0; justify-content: center;
+  background: transparent; color: var(--desktop-secondary);
+}
+.niva-focus-shell .niva-dnd-switch > span,
+.niva-focus-shell .niva-dnd-switch > small { display: none; }
+.niva-focus-shell .niva-chat-topbar-actions .niva-dnd-switch.is-active { color: var(--desktop-accent); background: #203128; border-color: #395646; }
+.niva-focus-shell .niva-topbar-model-trigger { max-width: 210px; background: var(--desktop-panel); color: var(--desktop-text); }
+.niva-focus-shell .niva-topbar-model-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.niva-focus-shell .niva-chat-empty-state { gap: 12px; }
+.niva-focus-shell .niva-greeting-mark { margin-bottom: 12px; }
+.niva-focus-shell .niva-chat-empty-state h2 { font-size: 48px; line-height: 1.1; }
+.niva-focus-shell .niva-chat-empty-state p { color: var(--desktop-secondary); font-size: 18px; }
+.niva-focus-shell .niva-chat-composer {
+  width: min(860px, calc(100% - 48px));
+  padding: 16px 18px 12px;
+  background: #1c1c20;
+  border-color: #414149;
+  box-shadow: 0 12px 40px #00000024;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+.niva-focus-shell .niva-chat-composer:focus-within { border-color: #6a9c83; box-shadow: 0 12px 40px #00000024, 0 0 0 1px #6a9c8326; }
+.niva-focus-shell .niva-project-context { gap: 10px; padding-bottom: 12px; }
+.niva-focus-shell .niva-project-trigger { color: var(--desktop-context); background: #242931; max-width: 300px; }
+.niva-focus-shell .niva-project-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.niva-focus-shell .niva-chat-input { padding-block: 16px; min-height: 92px; color: var(--desktop-text); }
+.niva-focus-shell .niva-chat-input::placeholder { color: #91919e; }
+.niva-focus-shell .niva-composer-row button { border-radius: 6px; }
+.niva-focus-shell .niva-send-button { width: 44px; min-width: 44px; height: 40px; background: var(--desktop-accent); color: #10271b; }
+.niva-focus-shell button { transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 150ms var(--desktop-ease); }
+.niva-focus-shell button:active:not(:disabled) { transform: scale(.97); }
+.niva-focus-shell button:disabled { cursor: not-allowed; }
+.niva-focus-shell .niva-send-button:hover { background: #a2ebc6; }
+.niva-focus-shell .niva-send-button:hover svg { transform: translate(1px, -1px); }
+.niva-focus-shell .niva-send-button svg { transition: transform 180ms var(--desktop-ease); }
+.niva-focus-shell .niva-project-menu,
+.niva-focus-shell .niva-topbar-model-picker,
+.niva-focus-shell .niva-chat-session-menu {
+  background: #202024; border: 1px solid #45454e; border-radius: 8px;
+  color: var(--desktop-text); box-shadow: 0 16px 48px #00000055;
+  animation: niva-menu-enter 180ms var(--desktop-ease) both;
+  max-width: min(440px, calc(100vw - 32px));
+}
+.niva-focus-shell .niva-project-menu { transform-origin: bottom left; }
+.niva-focus-shell .niva-topbar-model-picker,
+.niva-focus-shell .niva-chat-session-menu { transform-origin: top right; }
+.niva-focus-shell .niva-topbar-model-picker,
+.niva-focus-shell .niva-chat-session-menu {
+  max-height: calc(100dvh - 104px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.niva-focus-shell .niva-settings-picker { width: min(400px, calc(100vw - 32px)); }
+.niva-focus-shell .niva-settings-toggle { font-size: 14px; line-height: 1.6; font-weight: 500; }
+.niva-focus-shell .niva-settings-toggle small { flex-shrink: 0; }
+.niva-focus-shell .niva-user-message-text,
+.niva-focus-shell .niva-message-content { font-size: 16px; line-height: 1.8; font-weight: 400; }
+.niva-focus-shell .niva-message-time { font-size: 11px; font-variant-numeric: tabular-nums; }
+.niva-focus-shell .niva-project-trigger,
+.niva-focus-shell .niva-project-device { font-weight: 500; }
+.niva-focus-shell .niva-execution-trace { font-family: inherit; }
+.niva-focus-shell .niva-execution-trace li small { font-family: ui-monospace, SFMono-Regular, Menlo, "Thonburi", monospace; }
+.niva-focus-shell .niva-project-choose,
+.niva-focus-shell .niva-project-option,
+.niva-focus-shell .niva-topbar-model-option,
+.niva-focus-shell .niva-chat-session-select { color: var(--desktop-text); }
+.niva-focus-shell .niva-project-menu small,
+.niva-focus-shell .niva-project-menu-label,
+.niva-focus-shell .niva-topbar-model-picker small,
+.niva-focus-shell .niva-chat-session-menu small { color: var(--desktop-secondary); }
+.niva-focus-shell .niva-project-option.is-active,
+.niva-focus-shell .niva-topbar-model-option.is-active { background: #293b32; color: #c7f3dd; }
+.niva-focus-shell .niva-project-option:hover,
+.niva-focus-shell .niva-project-choose:hover,
+.niva-focus-shell .niva-topbar-model-option:hover,
+.niva-focus-shell .niva-chat-session-select:hover { background: #303037; }
+.niva-focus-shell .niva-user-message { border-radius: 8px; padding: 14px 18px; background: #25262c; }
+.niva-focus-shell .niva-user-message,
+.niva-focus-shell .niva-terminal-response { animation: niva-message-enter 220ms var(--desktop-ease) both; }
+.niva-focus-shell .niva-execution-trace { border-left: 2px solid #52525c; }
+.niva-focus-shell .niva-execution-trace.is-live { border-left-color: var(--desktop-accent); }
+.niva-focus-shell .niva-execution-trace li { padding-block: 7px; }
+.niva-focus-shell .niva-execution-trace li strong { font-size: 12px; }
+.niva-focus-shell .niva-execution-trace li small { font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.niva-focus-shell .niva-voice-status { color: var(--desktop-secondary); font-size: 11px; }
+.niva-focus-shell .niva-voice-status {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+  width: min(860px, calc(100% - 32px));
+  min-height: 28px;
+  margin: 0 auto 8px;
+  padding: 0 8px;
+  text-align: center;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.niva-voice-status-icon { display: inline-flex; flex: 0 0 16px; align-items: center; justify-content: center; }
+.niva-focus-shell .niva-voice-status.is-hearing,
+.niva-focus-shell .niva-voice-status.is-heard { color: var(--desktop-accent); }
+.niva-focus-shell .niva-voice-status.is-transcribing { color: var(--desktop-context); }
+.niva-voice-status.is-hearing .niva-voice-status-icon { animation: niva-work-pulse 900ms ease-in-out infinite; }
+.niva-camera-preview { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 16px; padding-bottom: 16px; }
+.niva-camera-preview[hidden] { display: none; }
+.niva-camera-preview video { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; border-radius: 6px; background: #101012; }
+.niva-camera-controls { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 12px; }
+.niva-camera-preview-heading { display: flex; align-items: center; justify-content: space-between; }
+.niva-camera-window-actions { display: flex; gap: 6px; }
+.niva-camera-preview.is-collapsed { grid-template-columns: minmax(0, 1fr); padding-bottom: 10px; }
+.niva-camera-preview.is-collapsed video,
+.niva-camera-preview.is-collapsed .niva-camera-controls > :not(.niva-camera-preview-heading):not(:last-child) { display: none; }
+.niva-camera-controls select { max-width: 100%; border: 1px solid var(--desktop-line); padding: 6px; background: var(--desktop-panel); border-radius: 4px; }
+.niva-camera-controls label { display: flex; align-items: center; gap: 8px; }
+.niva-camera-controls small { color: var(--desktop-secondary); overflow-wrap: anywhere; }
+.niva-focus-shell .niva-chat-composer { max-height: 65dvh; overflow-y: auto; }
+.niva-focus-shell .niva-chat-composer:has(.niva-project-menu) { overflow: visible; }
+@media (max-width: 600px) { .niva-camera-preview { grid-template-columns: minmax(0, 1fr); } .niva-camera-preview video { max-height: 160px; } }
+@keyframes niva-menu-enter { from { opacity: 0; transform: scale(.98) translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes niva-message-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@keyframes niva-work-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .niva-focus-shell *, .niva-focus-shell *::before, .niva-focus-shell *::after {
+    animation: none !important; transition: none !important; scroll-behavior: auto !important;
+  }
+}
+@media (max-width: 1100px) {
+  .niva-work-state { display: none; }
+  .niva-desktop-identity > span { display: none; }
+  .niva-focus-shell .niva-chat-title-button { max-width: 150px; }
+}
+@media (max-width: 760px) {
+  .niva-focus-shell .niva-chat-topbar { flex-wrap: wrap; padding: 12px; gap: 10px; }
+  .niva-focus-shell .niva-chat-topbar-actions { width: 100%; justify-content: flex-start; }
+  .niva-focus-shell .niva-chat-composer { width: calc(100% - 20px); padding: 10px; }
+  .niva-focus-shell .niva-chat-title-button { max-width: 210px; }
+  .niva-focus-shell .niva-chat-empty-state h2 { font-size: 32px; }
+  .niva-focus-shell .niva-chat-topbar-actions { flex-wrap: wrap; }
+  .niva-focus-shell .niva-battery-status { display: none; }
+  .niva-focus-shell .niva-project-context { gap: 4px; }
+  .niva-focus-shell .niva-project-trigger { max-width: 200px; }
+  .niva-focus-shell .niva-project-device { max-width: 160px; }
+  .niva-focus-shell .niva-chat-empty-state p { font-size: 16px; }
+  .niva-focus-shell .niva-chat-title-button { max-width: 170px; }
+  .niva-focus-shell .niva-project-menu {
+    position: fixed; left: 16px; right: 16px; bottom: 240px;
+    width: auto; max-width: none; max-height: 50dvh; overflow-y: auto;
+  }
+  .niva-focus-shell .niva-topbar-model-picker,
+  .niva-focus-shell .niva-chat-session-menu {
+    position: fixed; left: 16px; right: 16px; top: 110px;
+    width: auto; max-width: none; max-height: calc(100dvh - 140px); overflow-y: auto;
+  }
+}

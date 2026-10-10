@@ -13,7 +13,45 @@ from app.runtime.models import VoiceCommandRequest
 
 
 @pytest.mark.asyncio
-async def test_runtime_models_and_select_provider():
+async def test_voice_dictionary_requires_explicit_confirmation(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unapproved correction was saved")
+
+    monkeypatch.setattr(runtime_module.memory_service, "remember", unexpected)
+    with pytest.raises(HTTPException) as error:
+        await runtime_module.runtime_save_voice_correction(runtime_module.VoiceCorrectionRequest(
+            heard="เอสพี", correct="ESP32",
+        ))
+    assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_voice_dictionary_saves_owner_terms_exactly(monkeypatch):
+    from types import SimpleNamespace
+    saved = {}
+
+    def remember(content, **kwargs):
+        saved.update(kwargs)
+        return SimpleNamespace(id=42)
+
+    monkeypatch.setattr(runtime_module.memory_service, "remember", remember)
+    result = await runtime_module.runtime_save_voice_correction(runtime_module.VoiceCorrectionRequest(
+        heard="เอสพี", correct="ESP32 MQTT", approved=True,
+    ))
+    assert result == {"ok": True, "id": 42}
+    assert saved["metadata"]["correct"] == "ESP32 MQTT"
+    assert saved["metadata"]["verified"] is True
+    for heard, correct in [(" ", "test"), ("test", "test")]:
+        with pytest.raises(HTTPException) as error:
+            await runtime_module.runtime_save_voice_correction(runtime_module.VoiceCorrectionRequest(
+                heard=heard, correct=correct, approved=True,
+            ))
+        assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_runtime_models_and_select_provider(monkeypatch):
+    monkeypatch.setattr(settings, "ollama_model", "qwen2.5:3b")
     models = await runtime_module.runtime_models()
 
     assert {item.provider for item in models.models} == {"ollama", "openai", "gemini", "typhoon", "compatible"}

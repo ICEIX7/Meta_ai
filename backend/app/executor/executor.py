@@ -10,6 +10,7 @@ from app.executor.resolver import VariableResolver
 from app.planner.models import TaskStatus
 from app.executor.events import EventBus
 from app.monitoring.service import monitoring_service
+from app.executor.safety import check_scope, retry_safe
 from app.planner.models import (
     Action,
     Plan,
@@ -56,6 +57,7 @@ class Executor:
             )
             try:
                 for action in task.actions:
+                    check_scope()
                     resolved_action = Action.model_validate(
                         deepcopy(action.model_dump())
                     )
@@ -70,7 +72,8 @@ class Executor:
                         },
                     )
                     last_error = None
-                    for attempt in range(action.retry + 1):
+                    retries = action.retry if retry_safe(resolved_action.type) else 0
+                    for attempt in range(retries + 1):
                         try:
                             if self.registry is not None:
                                 tool = self.registry.get(
@@ -103,7 +106,7 @@ class Executor:
                             break
                         except Exception as exc:
                             last_error = exc
-                            if attempt == action.retry:
+                            if attempt == retries:
                                 raise last_error
                     results.append(result)
                     if result.status.value == "success":
@@ -127,7 +130,7 @@ class Executor:
                         "title": task.title,
                     },
                 )
-            except Exception:
+            except BaseException:
                 task.status = TaskStatus.FAILED
                 raise
 
@@ -135,7 +138,7 @@ class Executor:
             running = [asyncio.create_task(run_task(task)) for task in group]
             try:
                 await asyncio.gather(*running)
-            except Exception:
+            except BaseException:
                 for task in running:
                     task.cancel()
                 await asyncio.gather(

@@ -22,3 +22,34 @@ def test_intelligence_store_suggests_repeated_workflow(tmp_path):
     suggestion = store.observe_pattern("open|youtube", "เปิด youtube")
     assert suggestion["should_suggest"] is True
     assert suggestion["occurrences"] == 3
+
+
+def test_intelligence_store_promotes_safe_learned_rule_after_verified_repetition(tmp_path):
+    store = IntelligenceStore(tmp_path / "niva.sqlite3")
+    actions = [{"type": "system.metrics", "input": {}, "requires_approval": False}]
+    statuses = [
+        store.upsert_learned_rule(
+            trigger="เช็กเครื่อง", intent="system_query", actions=actions,
+            risk="low", confidence=0.95,
+        )["status"]
+        for _ in range(5)
+    ]
+
+    assert statuses == ["candidate", "candidate", "pending_approval", "pending_approval", "pending_approval"]
+    rule = store.learned_rules()[0]
+    store.set_learned_rule_status(rule["id"], "active")
+    assert store.find_active_learned_rule("เช็กเครื่อง")["actions"] == actions
+
+
+def test_intelligence_store_never_auto_activates_high_risk_rule(tmp_path):
+    store = IntelligenceStore(tmp_path / "niva.sqlite3")
+    actions = [{"type": "browser.click", "input": {"text": "ส่ง"}, "requires_approval": True}]
+    rule = None
+    for _ in range(6):
+        rule = store.upsert_learned_rule(
+            trigger="กดส่ง", intent="browser_control", actions=actions,
+            risk="high", confidence=0.99,
+        )
+
+    assert rule["status"] == "pending_approval"
+    assert store.find_active_learned_rule("กดส่ง") is None

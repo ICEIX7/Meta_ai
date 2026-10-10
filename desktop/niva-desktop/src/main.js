@@ -18,13 +18,31 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { execFile } = require("node:child_process");
+const { AsyncLocalStorage } = require("node:async_hooks");
+const { createHash, randomUUID } = require("node:crypto");
+const browserRuns = new Map();
+const browserRunContext = new AsyncLocalStorage();
+const { EffectReceipts } = require("./effect-receipts");
+function claimDesktopEffect(value) {
+  return new EffectReceipts(path.join(app.getPath("userData"), "effect-receipts")).claim(value);
+}
 const { parseInstagramNotifications } = require("./social-notifications");
+const { assessTemperature, parseMacmonTemperature, parsePowermetricsTemperature } = require("./system-temperature");
+const { composeWeatherSpeech } = require("./weather-speech");
+const { cloudMotionFromWind } = require("./weather-motion");
+const { startYouTubePlayback } = require("./youtube-autoplay");
+const { activateChromeTabScript } = require("./chrome-tab-script");
+const { BROWSERS, sanitizeForegroundContext } = require("./foreground-context");
+let contextAwarenessEnabled = false;
+let contextAwarenessEpoch = 0;
+let lastOwnerContext = null;
 
 // Chromium keeps the local Shape Detection API behind this switch on some macOS builds.
 app.commandLine.appendSwitch("enable-experimental-web-platform-features");
 
 const dashboardUrl = process.env.NIVA_DASHBOARD_URL || "";
-const backendUrl = process.env.NIVA_BACKEND_URL || "http://127.0.0.1:8000";
+const BACKEND_PROTOCOL_VERSION = "2026-10-07-longdo-traffic-v10";
+let backendUrl = process.env.NIVA_BACKEND_URL || "http://127.0.0.1:8000";
 const projectRoot = path.resolve(__dirname, "../../..");
 const backendDirectory = path.join(projectRoot, "backend");
 const dashboardCandidates = [
@@ -54,7 +72,8 @@ let fullChargeNagSuppressed = false;
 let lastFullChargeNagAt = 0;
 let fullChargeNagCount = 0;
 let presenceLastSeenAt = 0;
-let presenceAbsentSince = Date.now();
+let presenceAbsentSince = 0;
+let presenceObservedAt = 0;
 let presenceGreetingReady = false;
 let presenceDepartureAnnounced = false;
 let lastPresenceLine = "";
@@ -75,6 +94,8 @@ let nativeSpeechGeneration = 0;
 let nativeSpeechActivityCount = 0;
 let protectedSocialSpeechPending = 0;
 let musicBrowserSession = null;
+const managedBrowserTabs = new Map();
+let managedBrowserNavigation = [];
 let activityState = {
   dateKey: "",
   appName: "",
@@ -92,6 +113,7 @@ let environmentalState = {
   lastForecast: null,
   lastCheckedAt: null,
   rainAlertActive: false,
+  lastForecastAnnouncedAt: 0,
 };
 
 function readProjectEnv(name) {
@@ -110,29 +132,106 @@ function voiceLogPath() {
 }
 
 function writeVoiceDiagnostic(payload = {}) {
-  const entry = {
-    at: new Date().toISOString(),
-    stage: String(payload.stage || "unknown").slice(0, 80),
-    detail: String(payload.detail || "").replace(/[\r\n]+/g, " ").slice(0, 500),
-  };
+  const entry = require("./voice-diagnostic").safeVoiceDiagnostic(payload);
   try {
+    const path = voiceLogPath();
+    if (fs.existsSync(path) && fs.statSync(path).size > 1024 * 1024) fs.renameSync(path, `${path}.previous`);
     fs.appendFileSync(voiceLogPath(), `${JSON.stringify(entry)}\n`, "utf8");
   } catch (error) {
     console.error("Unable to write NIVA voice diagnostic", error);
+    return { ok: false, path: voiceLogPath() };
   }
   return { ok: true, path: voiceLogPath() };
 }
 
 function runAppleScript(script) {
+  return runNativeCommand("osascript", ["-e", script]);
+}
+
+function runNativeCommand(file, args) {
   return new Promise((resolve, reject) => {
-    execFile("osascript", ["-e", script], (error, stdout, stderr) => {
+    const run = browserRunContext.getStore();
+    if (run?.cancelled) return reject(new Error("Browser run cancelled"));
+    const child = execFile(file, args, { timeout: 15000 }, (error, stdout, stderr) => {
+      run?.children.delete(child);
+      if (run?.cancelled) return reject(new Error("Browser run cancelled; inspect state before retrying"));
       if (error) {
         reject(new Error(String(stderr || error.message).trim()));
         return;
       }
       resolve(String(stdout || "").trim());
     });
+    run?.children.add(child);
   });
+}
+
+async function browserTarget(browserApp) {
+  if (!BROWSERS.has(browserApp) || browserApp === "Safari") throw new Error("A Chromium browser is required for pinned actions");
+  const raw = await runAppleScript(`tell application ${JSON.stringify(browserApp)}\nreturn (id of front window as text) & "|||" & (id of active tab of front window as text) & "|||" & (URL of active tab of front window)\nend tell`);
+  const [windowId, tabId, ...url] = raw.split("|||");
+  const target = { browserApp, windowId: Number(windowId), tabId: Number(tabId), urlDigest: createHash("sha256").update(url.join("|||")).digest("hex") };
+  Object.defineProperty(target, "rawURL", { value: url.join("|||"), enumerable: false });
+  return target;
+}
+
+function managedBrowserTabKey(windowId, tabId) {
+  return `${Number(windowId)}:${Number(tabId)}`;
+}
+
+function browserDomain(url) {
+  try {
+    return new URL(String(url || "")).hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+function rememberManagedBrowserTab({ windowId, tabId, url = "", title = "" }) {
+  const key = managedBrowserTabKey(windowId, tabId);
+  const previous = managedBrowserTabs.get(key);
+  const now = new Date().toISOString();
+  const next = {
+    windowId: Number(windowId),
+    tabId: Number(tabId),
+    url: String(url || previous?.url || "").slice(0, 2_000),
+    title: String(title || previous?.title || "").replace(/[\r\n]+/g, " ").slice(0, 300),
+    openedAt: previous?.openedAt || now,
+    lastObservedAt: now,
+  };
+  managedBrowserTabs.set(key, next);
+  if (!previous || previous.url !== next.url || previous.title !== next.title) {
+    managedBrowserNavigation = [...managedBrowserNavigation, {
+      title: next.title,
+      url: next.url,
+      domain: browserDomain(next.url),
+      observedAt: now,
+    }].slice(-24);
+  }
+  while (managedBrowserTabs.size > 20) {
+    managedBrowserTabs.delete(managedBrowserTabs.keys().next().value);
+  }
+  return next;
+}
+
+async function inspectManagedBrowserTabs() {
+  if (process.platform !== "darwin" || managedBrowserTabs.size === 0) return [];
+  const inspected = await Promise.all([...managedBrowserTabs.values()].map(async (tab) => {
+    const script = `tell application "Google Chrome"\nset targetWindow to first window whose id is ${Number(tab.windowId)}\nset targetTab to first tab of targetWindow whose id is ${Number(tab.tabId)}\nreturn (title of targetTab) & (ASCII character 31) & (URL of targetTab)\nend tell`;
+    try {
+      const raw = await runAppleScript(script);
+      const separator = raw.indexOf("\u001f");
+      const title = separator >= 0 ? raw.slice(0, separator) : "";
+      const url = separator >= 0 ? raw.slice(separator + 1) : raw;
+      return rememberManagedBrowserTab({ ...tab, title, url });
+    } catch {
+      managedBrowserTabs.delete(managedBrowserTabKey(tab.windowId, tab.tabId));
+      if (musicBrowserSession?.windowId === tab.windowId && musicBrowserSession?.tabId === tab.tabId) {
+        musicBrowserSession = null;
+      }
+      return null;
+    }
+  }));
+  return inspected.filter(Boolean).map((tab) => ({ ...tab, domain: browserDomain(tab.url) }));
 }
 
 async function confirmBrowserAction(action, input) {
@@ -156,8 +255,21 @@ async function confirmBrowserAction(action, input) {
   return result.response === 1;
 }
 
-async function runChromeJavaScript(source) {
-  const script = `tell application "Google Chrome"\nif not (exists front window) then error "Google Chrome has no open window"\nset resultText to execute active tab of front window javascript ${JSON.stringify(source)}\nreturn resultText\nend tell`;
+async function runChromeJavaScript(source, browserApp = "Google Chrome") {
+  const pinned = browserRunContext.getStore()?.target;
+  if (pinned) {
+    const current = await browserTarget(pinned.browserApp);
+    if (JSON.stringify(current) !== JSON.stringify(pinned)) throw new Error("Browser target changed; submit the command again");
+    browserApp = pinned.browserApp;
+    source = `(() => { if (location.href !== ${JSON.stringify(pinned.rawURL)}) return JSON.stringify({ok:false, message:"Browser URL changed; submit again"}); return (${source}); })()`;
+  }
+  if (!BROWSERS.has(browserApp)) throw new Error("Unsupported foreground browser");
+  const execute = pinned
+    ? `execute (first tab of (first window whose id is ${pinned.windowId}) whose id is ${pinned.tabId}) javascript ${JSON.stringify(source)}`
+    : browserApp === "Safari"
+    ? `do JavaScript ${JSON.stringify(source)} in current tab of front window`
+    : `execute active tab of front window javascript ${JSON.stringify(source)}`;
+  const script = `tell application ${JSON.stringify(browserApp)}\nif not (exists front window) then error "Browser has no open window"\nset resultText to ${execute}\nreturn resultText\nend tell`;
   try {
     return await runAppleScript(script);
   } catch (error) {
@@ -172,12 +284,13 @@ async function runChromeJavaScript(source) {
 async function runMusicTabJavaScript(source) {
   if (!musicBrowserSession) return "__NIVA_NO_YOUTUBE_TAB__";
   const { windowId, tabId } = musicBrowserSession;
-  const script = `tell application "Google Chrome"\nset musicWindow to first window whose id is ${Number(windowId)}\nset musicTab to first tab of musicWindow whose id is ${Number(tabId)}\nset active tab index of musicWindow to (index of musicTab)\nset index of musicWindow to 1\nactivate\nset resultText to execute musicTab javascript ${JSON.stringify(source)}\nreturn resultText\nend tell`;
+  const activateTab = activateChromeTabScript("musicWindow", "musicTab");
+  const script = `tell application "Google Chrome"\nset musicWindow to first window whose id is ${Number(windowId)}\nset musicTab to first tab of musicWindow whose id is ${Number(tabId)}\n${activateTab}\nset index of musicWindow to 1\nactivate\nset resultText to execute musicTab javascript ${JSON.stringify(source)}\nreturn resultText\nend tell`;
   try {
     return await runAppleScript(script);
   } catch (error) {
     const message = String(error?.message || error);
-    if (/can't get|invalid index|no open window|-1728|-2700/i.test(message)) {
+    if (/can't get|invalid index|no open window|no longer available|-1728|-2700/i.test(message)) {
       musicBrowserSession = null;
       return "__NIVA_NO_YOUTUBE_TAB__";
     }
@@ -188,11 +301,12 @@ async function runMusicTabJavaScript(source) {
 async function focusMusicTab() {
   if (!musicBrowserSession) return "__NIVA_NO_YOUTUBE_TAB__";
   const { windowId, tabId } = musicBrowserSession;
+  const activateTab = activateChromeTabScript("musicWindow", "musicTab");
   const rememberedScript = `tell application "Google Chrome"
 if not running then return "__NIVA_NO_YOUTUBE_TAB__"
 set musicWindow to first window whose id is ${Number(windowId)}
 set musicTab to first tab of musicWindow whose id is ${Number(tabId)}
-set active tab index of musicWindow to (index of musicTab)
+${activateTab}
 set index of musicWindow to 1
 activate
 return "__NIVA_YOUTUBE_TAB_READY__"
@@ -201,12 +315,19 @@ end tell`;
     return await runAppleScript(rememberedScript);
   } catch (error) {
     const message = String(error?.message || error);
-    if (/can't get|invalid index|no open window|-1728|-2700/i.test(message)) {
+    if (/can't get|invalid index|no open window|no longer available|-1728|-2700/i.test(message)) {
       musicBrowserSession = null;
       return "__NIVA_NO_YOUTUBE_TAB__";
     }
     throw error;
   }
+}
+
+async function triggerYouTubePlayFallback() {
+  const focused = await focusMusicTab();
+  if (focused === "__NIVA_NO_YOUTUBE_TAB__") return false;
+  await runAppleScript(`tell application "System Events" to key code 49`).catch(() => "");
+  return true;
 }
 
 async function adjustYouTubeVolumeWithKeyboard(input) {
@@ -256,10 +377,12 @@ async function adjustSystemVolume(input) {
 async function openInChrome(url, { musicRequest = false } = {}) {
   if (musicRequest && musicBrowserSession) {
     const { windowId, tabId } = musicBrowserSession;
-    const reuseScript = `tell application "Google Chrome"\nset musicWindow to first window whose id is ${Number(windowId)}\nset musicTab to first tab of musicWindow whose id is ${Number(tabId)}\nset URL of musicTab to ${JSON.stringify(url)}\nset active tab index of musicWindow to (index of musicTab)\nset index of musicWindow to 1\nactivate\nreturn ((id of musicWindow) as text) & "|" & ((id of musicTab) as text)\nend tell`;
+    const activateTab = activateChromeTabScript("musicWindow", "musicTab");
+    const reuseScript = `tell application "Google Chrome"\nset musicWindow to first window whose id is ${Number(windowId)}\nset musicTab to first tab of musicWindow whose id is ${Number(tabId)}\nset URL of musicTab to ${JSON.stringify(url)}\n${activateTab}\nset index of musicWindow to 1\nactivate\nreturn ((id of musicWindow) as text) & "|" & ((id of musicTab) as text)\nend tell`;
     try {
       await runAppleScript(reuseScript);
       musicBrowserSession = { windowId, tabId, url };
+      rememberManagedBrowserTab({ windowId, tabId, url });
       return { reused: true, windowId, tabId };
     } catch {
       musicBrowserSession = null;
@@ -270,6 +393,7 @@ async function openInChrome(url, { musicRequest = false } = {}) {
   const raw = await runAppleScript(createScript);
   const [windowId, tabId] = raw.split("|").map(Number);
   if (musicRequest) musicBrowserSession = { windowId, tabId, url };
+  rememberManagedBrowserTab({ windowId, tabId, url });
   return { reused: false, windowId, tabId };
 }
 
@@ -286,67 +410,36 @@ async function executeBrowserAction(payload) {
     }
     if (!/^https?:\/\//i.test(url)) throw new Error("A valid http(s) URL is required");
     const opened = await openInChrome(url, { musicRequest: Boolean(input.musicRequest) });
-    if (input.musicRequest && /youtube\.com\/watch\?v=/i.test(url)) {
-      await new Promise((resolve) => setTimeout(resolve, 1800));
-      await runMusicTabJavaScript(`(() => {
-        const media = document.querySelector('video');
-        if (!media) return JSON.stringify({ ok: false, message: 'ยังไม่พบตัวเล่น YouTube' });
-        media.muted = false;
-        const result = media.play();
-        if (result && typeof result.catch === 'function') result.catch(() => {});
-        return JSON.stringify({ ok: true, message: 'เริ่มเล่นเพลงแล้ว' });
-      })()`).catch(() => "");
-    }
-    if (input.autoPlayFirst && /youtube\.com\/results/i.test(url)) {
-      await new Promise((resolve) => setTimeout(resolve, 2200));
-      const playFirst = `(() => {
-        const input = ${JSON.stringify(input).replace(/</g, "\\u003c")};
-        const normalize = (value) => String(value || '')
-          .toLocaleLowerCase()
-          .replace(/official\\s*(?:music\\s*)?(?:video|mv)|music\\s*video|mv/gi, ' ')
-          .replace(/[^a-z0-9\\u0E00-\\u0E7F]+/gi, ' ')
-          .replace(/\\s+/g, ' ')
-          .trim();
-        const query = normalize(input.query);
-        const unwanted = /\\bcover\\b|karaoke|คาราโอเกะ|reaction|รีแอ็ก|เนื้อเพลง|lyrics?|sped\\s*up|slowed|remix|แสดงสด|live\\s*(?:session|cover)/i;
-        const official = /\\bofficial\\b|\\bmv\\b|official music video|มิวสิกวิดีโอ/i;
-        const results = [...document.querySelectorAll('ytd-video-renderer')].filter((item) => {
-          const title = (item.querySelector('#video-title')?.textContent || '').toLowerCase();
-          const badge = (item.textContent || '').toLowerCase();
-          return title && !badge.includes('shorts') && !badge.includes('live now') && !badge.includes('mix');
-        }).slice(0, 10).map((item, index) => {
-          const rawTitle = item.querySelector('#video-title')?.textContent || '';
-          const title = normalize(rawTitle);
-          const phraseMatch = query && title.includes(query) ? 100 : 0;
-          const startsWithTitle = query && title.startsWith(query) ? 20 : 0;
-          const officialBonus = official.test(rawTitle) ? 25 : 0;
-          const unwantedPenalty = unwanted.test(rawTitle) ? 100 : 0;
-          return { item, index, score: phraseMatch + startsWithTitle + officialBonus - unwantedPenalty };
-        }).sort((a, b) => b.score - a.score || a.index - b.index);
-        const selected = ${Boolean(input.randomizeTop)} && results.length > 1
-          ? results[Math.floor(Math.random() * Math.min(results.length, 5))]?.item
-          : results[0];
-        const selectedItem = selected?.item || selected;
-        const link = selectedItem?.querySelector('a#video-title, a#thumbnail');
-        if (!link) return JSON.stringify({ ok: false, message: 'ไม่พบเพลงในผลการค้นหา' });
-        const target = new URL(link.href, location.href);
-        target.searchParams.delete('list');
-        target.searchParams.delete('start_radio');
-        location.href = target.toString();
-        return JSON.stringify({ ok: true, message: 'เปิดเพลงที่ตรงที่สุดแล้ว' });
-      })()`;
-      const runOnTargetTab = input.musicRequest ? runMusicTabJavaScript : runChromeJavaScript;
-      await runOnTargetTab(playFirst).catch(() => "");
+    let playback = null;
+    const isYouTubeWatch = /youtube\.com\/watch\?v=/i.test(url);
+    const isYouTubeSearch = Boolean(input.autoPlayFirst) && /youtube\.com\/results/i.test(url);
+    if (input.musicRequest && (isYouTubeWatch || isYouTubeSearch)) {
+      playback = await startYouTubePlayback({
+        execute: runMusicTabJavaScript,
+        input,
+        searchResults: isYouTubeSearch,
+        fallback: triggerYouTubePlayFallback,
+      });
     }
     const verified = Number.isFinite(opened.windowId) && Number.isFinite(opened.tabId);
+    const run = browserRunContext.getStore();
+    if (verified && run) {
+      const target = await browserTarget("Google Chrome");
+      if (target.windowId !== opened.windowId || target.tabId !== opened.tabId) throw new Error("Opened browser target changed; inspect the intended tab before continuing");
+      run.ownedTarget = target;
+    }
+    const playbackVerified = !input.musicRequest || (!isYouTubeWatch && !isYouTubeSearch) || Boolean(playback?.ok);
     return {
-      ok: verified,
-      verified,
+      ok: verified && playbackVerified,
+      verified: verified && playbackVerified,
       action,
       windowId: opened.windowId,
       tabId: opened.tabId,
       reused: opened.reused,
-      message: `เปิด ${url}`,
+      playbackStarted: Boolean(playback?.ok),
+      message: playback?.ok
+        ? `เปิดและเริ่มเล่น${playback.selectedTitle ? ` ${playback.selectedTitle}` : "เพลง"}แล้ว`
+        : playback?.message || `เปิด ${url}`,
     };
   }
   if (!await confirmBrowserAction(action, input)) {
@@ -354,17 +447,61 @@ async function executeBrowserAction(payload) {
   }
 
   if (action === "browser.press") {
-    const keyCodes = { ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126, Space: 49, Escape: 53 };
-    const keyCode = keyCodes[String(input.key || "")];
-    if (!keyCode) throw new Error("Unsupported browser key");
-    await runAppleScript(`tell application "Google Chrome" to activate\ntell application "System Events" to key code ${keyCode}`);
-    return { ok: true, action, message: `กด ${String(input.key)}` };
+    throw new Error("Global keystrokes are disabled; use a targeted browser control");
   }
 
   const data = JSON.stringify(input).replace(/</g, "\\u003c");
   const source = `(() => {
     const input = ${data};
     const norm = (value) => String(value || '').trim().toLocaleLowerCase();
+    if (${JSON.stringify(action)} === 'browser.inspect_context') {
+      if (document.querySelector('input[type="password"]') || /(?:login|signin|checkout|banking)/i.test(location.pathname)) {
+        return JSON.stringify({ok:false, message:'หน้านี้อาจมีข้อมูลลับ จึงไม่อ่านเนื้อหาอัตโนมัติ'});
+      }
+      const visible = (item) => {
+        const style = getComputedStyle(item);
+        const rect = item.getBoundingClientRect();
+        return style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0;
+      };
+      const controlLabel = (item) => String(
+        (item.matches('input, textarea, select, [contenteditable]') ? '' : item.innerText)
+        || item.getAttribute('aria-label') || item.placeholder || item.name || item.id || ''
+      ).replace(/\\s+/g, ' ').trim().slice(0, 160);
+      const controls = [...document.querySelectorAll('button, a[href], [role="button"], input:not([type="hidden"]), textarea, select, [contenteditable="true"]')]
+        .filter(visible)
+        .slice(0, 120)
+        .map((item) => ({
+          kind: item.matches('input, textarea, select, [contenteditable="true"]') ? 'field' : 'action',
+          label: controlLabel(item),
+          tag: item.tagName.toLowerCase(),
+          type: item.getAttribute('type') || '',
+        }))
+        .filter((item) => item.label);
+      const summary = controls.slice(0, 15).map((item) => (item.kind === 'field' ? 'ช่อง ' : 'ปุ่ม ') + item.label).join(', ');
+      const clone = document.body?.cloneNode(true);
+      clone?.querySelectorAll('input, textarea, select, [contenteditable], script, style, [hidden], [aria-hidden="true"]').forEach((item) => item.remove());
+      const pageText = String(clone?.textContent || '')
+        .replace(/\\n{3,}/g, '\\n\\n')
+        .trim()
+        .slice(0, 14000);
+      const headings = [...document.querySelectorAll('h1, h2, h3')]
+        .filter(visible)
+        .map((item) => controlLabel(item))
+        .filter(Boolean)
+        .slice(0, 24);
+      return JSON.stringify({
+        ok: true,
+        verified: true,
+        title: document.title,
+        url: location.href,
+        description: document.querySelector('meta[name="description"]')?.content || '',
+        selectedText: '',
+        pageText,
+        headings,
+        controls,
+        message: summary ? 'พบส่วนควบคุม: ' + summary : 'ไม่พบปุ่มหรือช่องกรอกที่มองเห็นในหน้านี้',
+      });
+    }
     if (${JSON.stringify(action)} === 'browser.scroll') {
       const amount = Math.max(100, Math.min(Number(input.amount) || 700, 3000));
       window.scrollBy({ top: input.direction === 'up' ? -amount : amount, behavior: 'smooth' });
@@ -402,7 +539,7 @@ async function executeBrowserAction(payload) {
         || nodes.find((item) => norm(item.innerText || item.value || item.getAttribute('aria-label')).includes(wanted));
       if (!node) return JSON.stringify({ ok: false, message: 'ไม่พบปุ่มหรือลิงก์: ' + input.text });
       node.scrollIntoView({ block: 'center' }); node.click();
-      return JSON.stringify({ ok: true, message: 'คลิก ' + input.text });
+      return JSON.stringify({ ok: true, verified: true, clicked: true, message: 'คลิก ' + input.text });
     }
     if (${JSON.stringify(action)} === 'browser.fill') {
       const wanted = norm(input.field);
@@ -417,7 +554,9 @@ async function executeBrowserAction(payload) {
       if (field.isContentEditable) field.textContent = String(input.value || ''); else field.value = String(input.value || '');
       field.dispatchEvent(new Event('input', { bubbles: true }));
       field.dispatchEvent(new Event('change', { bubbles: true }));
-      return JSON.stringify({ ok: true, message: 'กรอกช่อง ' + input.field });
+      const currentValue = field.isContentEditable ? field.textContent : field.value;
+      const verified = currentValue === String(input.value || '');
+      return JSON.stringify({ ok: verified, verified, filled: true, message: 'กรอกช่อง ' + input.field });
     }
     return JSON.stringify({ ok: false, message: 'Unsupported browser action' });
   })()`;
@@ -425,6 +564,7 @@ async function executeBrowserAction(payload) {
     if (!musicBrowserSession) return { ok: true, action, message: "ไม่มีแท็บเพลงที่เปิดอยู่" };
     const { windowId, tabId } = musicBrowserSession;
     await runAppleScript(`tell application "Google Chrome"\nset musicWindow to first window whose id is ${Number(windowId)}\nclose (first tab of musicWindow whose id is ${Number(tabId)})\nend tell`).catch(() => "");
+    managedBrowserTabs.delete(managedBrowserTabKey(windowId, tabId));
     musicBrowserSession = null;
     return { ok: true, action, message: "ปิดแท็บเพลงแล้ว" };
   }
@@ -432,7 +572,7 @@ async function executeBrowserAction(payload) {
   const mediaAction = action.startsWith("browser.media_");
   let raw;
   try {
-    raw = mediaAction ? await runMusicTabJavaScript(source) : await runChromeJavaScript(source);
+    raw = mediaAction ? await runMusicTabJavaScript(source) : await runChromeJavaScript(source, action === "browser.inspect_context" ? input.browserApp || "Google Chrome" : "Google Chrome");
   } catch (error) {
     const message = String(error?.message || error);
     if (action === "browser.media_volume" && /JavaScript from Apple Events|Apple Events/i.test(message)) {
@@ -497,10 +637,9 @@ async function executeDesktopAction(payload) {
     ? await dialog.showMessageBox(mainWindow, options)
     : await dialog.showMessageBox(options);
   if (confirmation.response !== 1) return { ok: false, cancelled: true, action, message: "ผู้ใช้ยกเลิก" };
+  if (browserRunContext.getStore()?.cancelled) throw new Error("Desktop run cancelled while awaiting approval");
   if (action === "desktop.open_app") {
-    await new Promise((resolve, reject) => {
-      execFile("open", ["-a", appName], (error) => error ? reject(error) : resolve());
-    });
+    await runNativeCommand("open", ["-a", appName]);
   } else {
     await runAppleScript(`tell application ${JSON.stringify(appName)} to quit`);
   }
@@ -663,6 +802,7 @@ function loadDesktopPreferences() {
     environmentalState.location = sanitizeLocation(value.environmentalLocation) || environmentalState.location;
     environmentalState.locationLabel = String(value.environmentalLocationLabel || environmentalState.locationLabel).slice(0, 160);
     environmentalState.rainAlertActive = Boolean(value.environmentalRainAlertActive);
+    environmentalState.lastForecastAnnouncedAt = Number(value.environmentalLastForecastAnnouncedAt || 0);
     socialNotificationsEnabled = value.socialNotificationsEnabled !== false;
   } catch {
     doNotDisturbEnabled = false;
@@ -678,6 +818,7 @@ function saveDesktopPreferences() {
     environmentalLocation: environmentalState.location,
     environmentalLocationLabel: environmentalState.locationLabel,
     environmentalRainAlertActive: environmentalState.rainAlertActive,
+    environmentalLastForecastAnnouncedAt: environmentalState.lastForecastAnnouncedAt,
     socialNotificationsEnabled,
   }, null, 2));
 }
@@ -726,14 +867,14 @@ function emitToRenderer(channel, payload) {
   return false;
 }
 
-function beginSpeechActivity() {
+function beginSpeechActivity(message = "") {
   nativeSpeechActivityCount += 1;
-  emitToRenderer("niva:speech-state", { speaking: true });
+  emitToRenderer("niva:speech-state", { speaking: true, text: String(message || "") });
 }
 
-function endSpeechActivity() {
+function endSpeechActivity(message = "") {
   nativeSpeechActivityCount = Math.max(0, nativeSpeechActivityCount - 1);
-  if (nativeSpeechActivityCount === 0) emitToRenderer("niva:speech-state", { speaking: false });
+  if (nativeSpeechActivityCount === 0) emitToRenderer("niva:speech-state", { speaking: false, text: String(message || "") });
 }
 
 function splitSpeechByLanguage(message) {
@@ -825,7 +966,7 @@ async function speak(text, options = {}) {
       if (nativeSpeechProcess) nativeSpeechProcess.kill();
     }
     const generation = nativeSpeechGeneration;
-    beginSpeechActivity();
+    beginSpeechActivity(message);
     const queuedSpeech = async () => {
       try {
         if (generation !== nativeSpeechGeneration) return { ok: false, skipped: true };
@@ -846,7 +987,7 @@ async function speak(text, options = {}) {
         nativeSpeechProcess = null;
         throw error;
       } finally {
-        endSpeechActivity();
+        endSpeechActivity(message);
       }
     };
     nativeSpeechQueue = nativeSpeechQueue.catch(() => ({ ok: false })).then(queuedSpeech);
@@ -892,6 +1033,156 @@ function readBatteryState() {
       resolve({ available: Number.isFinite(percent), percent: Number.isFinite(percent) ? percent : null, charging });
     });
   });
+}
+
+function execFileText(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { timeout: 15_000, maxBuffer: 4 * 1024 * 1024, ...options }, (error, stdout, stderr) => {
+      if (error) {
+        reject(new Error(String(stderr || error.message).trim()));
+        return;
+      }
+      resolve(String(stdout || stderr || "").trim());
+    });
+  });
+}
+
+async function readMachineDetails() {
+  if (process.platform !== "darwin") return null;
+  try {
+    const output = await execFileText("/usr/sbin/system_profiler", ["SPHardwareDataType", "SPSoftwareDataType", "-json"]);
+    const payload = JSON.parse(output);
+    const hardware = payload?.SPHardwareDataType?.[0] || {};
+    const software = payload?.SPSoftwareDataType?.[0] || {};
+    const coreMatch = String(hardware.number_processors || "").match(/proc\s+(\d+):(\d+):(\d+)/i);
+    return {
+      modelName: String(hardware.machine_name || "Mac"),
+      modelIdentifier: String(hardware.machine_model || ""),
+      chip: String(hardware.chip_type || ""),
+      memory: String(hardware.physical_memory || ""),
+      totalCores: coreMatch ? Number(coreMatch[1]) : null,
+      performanceCores: coreMatch ? Number(coreMatch[2]) : null,
+      efficiencyCores: coreMatch ? Number(coreMatch[3]) : null,
+      macOS: String(software.os_version || "").replace(/\s*\([^)]*\)\s*$/, ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readMacmonSample(command) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, ["--interval", "250", "pipe"], { stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    let errors = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error(errors.trim() || "macmon did not return a sample in time"));
+    }, 5_000);
+    const finish = () => {
+      const parsed = parseMacmonTemperature(output);
+      if (!parsed) return false;
+      clearTimeout(timer);
+      child.kill("SIGTERM");
+      resolve(parsed);
+      return true;
+    };
+    child.stdout.on("data", (chunk) => {
+      output += String(chunk);
+      finish();
+    });
+    child.stderr.on("data", (chunk) => { errors += String(chunk); });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("exit", () => {
+      clearTimeout(timer);
+      const parsed = parseMacmonTemperature(output);
+      if (parsed) resolve(parsed);
+      else reject(new Error(errors.trim() || "macmon returned no temperature sample"));
+    });
+  });
+}
+
+async function readSystemTemperature() {
+  const machine = await readMachineDetails();
+  if (process.platform !== "darwin") {
+    return { available: false, machine, error: "รองรับการอ่านอุณหภูมิเครื่องบน macOS เท่านั้นในตอนนี้" };
+  }
+
+  const macmonCandidates = ["/opt/homebrew/bin/macmon", "/usr/local/bin/macmon"];
+  for (const helper of macmonCandidates) {
+    if (!fs.existsSync(helper)) continue;
+    try {
+      const parsed = await readMacmonSample(helper);
+      const hottest = Math.max(...parsed.sensors.map((sensor) => sensor.celsius));
+      return {
+        available: true,
+        ...parsed,
+        machine,
+        assessment: assessTemperature(parsed.cpuCelsius ?? hottest),
+        source: "macmon",
+      };
+    } catch {
+      // Fall through to the next available sensor provider.
+    }
+  }
+
+  const helperCandidates = [
+    "/opt/homebrew/bin/osx-cpu-temp",
+    "/usr/local/bin/osx-cpu-temp",
+  ];
+  for (const helper of helperCandidates) {
+    if (!fs.existsSync(helper)) continue;
+    try {
+      const output = await execFileText(helper, []);
+      const celsius = Number(output.match(/(-?\d+(?:\.\d+)?)\s*(?:°?C)?/i)?.[1]);
+      if (Number.isFinite(celsius)) {
+        return {
+          available: true,
+          machine,
+          cpuCelsius: celsius,
+          gpuCelsius: null,
+          batteryCelsius: null,
+          sensors: [{ name: "CPU temperature", celsius }],
+          thermalPressure: null,
+          assessment: assessTemperature(celsius),
+          source: "osx-cpu-temp",
+        };
+      }
+    } catch {
+      // Fall through to the macOS built-in sensor reader.
+    }
+  }
+
+  try {
+    const command = "/usr/bin/powermetrics --samplers all -n 1 -i 500 2>&1";
+    const output = await runAppleScript(`do shell script ${JSON.stringify(command)} with administrator privileges`);
+    const parsed = parsePowermetricsTemperature(output);
+    const hottest = parsed.sensors.reduce((maximum, sensor) => Math.max(maximum, sensor.celsius), Number.NEGATIVE_INFINITY);
+    const representative = parsed.cpuCelsius ?? (Number.isFinite(hottest) ? hottest : null);
+    const available = parsed.sensors.length > 0 || Boolean(parsed.thermalPressure);
+    return {
+      available,
+      machine,
+      ...parsed,
+      assessment: assessTemperature(representative),
+      source: "powermetrics",
+      error: available ? undefined : "macOS รุ่นนี้ไม่เปิดค่าอุณหภูมิเป็นองศาจากเซนเซอร์ระบบ",
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const cancelled = /User canceled|cancelled|ยกเลิก/i.test(message);
+    return {
+      available: false,
+      machine,
+      permissionRequired: true,
+      error: cancelled
+        ? "ยกเลิกการอนุญาตอ่านเซนเซอร์ จึงยังบอกอุณหภูมิจริงไม่ได้"
+        : `อ่านเซนเซอร์ไม่สำเร็จ: ${message}`,
+    };
+  }
 }
 
 async function pollBattery() {
@@ -1067,7 +1358,7 @@ function pollReminders() {
     }).format(new Date(Number(reminder.dueAt)));
     reminder.announcement = `ตอนนี้ถึงเวลา ${scheduledTime} น. ตามที่ตั้งแจ้งเตือนไว้แล้วค่ะ ${reminder.message}`;
     changed = true;
-    speak(reminder.announcement, { title: `NIVA Reminder · ${scheduledTime} น.`, interrupt: true });
+    speak(reminder.announcement, { title: `NIVA Reminder · ${scheduledTime} น.`, interrupt: false });
     emitToRenderer("niva:reminder-fired", reminder);
   }
   if (changed) writeReminders(reminders);
@@ -1089,6 +1380,24 @@ function thaiDateTime(timestamp) {
     timeZone: "Asia/Bangkok", day: "numeric", month: "short",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).format(new Date(timestamp));
+}
+
+function thaiForecastTime(timestamp) {
+  const target = new Date(timestamp);
+  const now = new Date();
+  const sameBangkokDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(target)
+    === new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(now);
+  const time = new Intl.DateTimeFormat("th-TH", {
+    timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(target);
+  return sameBangkokDay ? `วันนี้ประมาณ ${time} น.` : `ประมาณ ${thaiDateTime(timestamp)}`;
+}
+
+function friendlyWeatherLocation(label) {
+  const value = String(label || "").trim();
+  if (!value || value === "ตำแหน่งปัจจุบัน") return "บริเวณนี้";
+  if (/bangkok/i.test(value) || /กรุงเทพ/i.test(value)) return "กรุงเทพฯ";
+  return value.split(",")[0].trim().slice(0, 60) || "บริเวณนี้";
 }
 
 function haversineKm(origin, destination) {
@@ -1147,7 +1456,7 @@ async function fetchWindyForecast(location) {
         "temp", "dewpoint", "rh", "pressure", "precip", "convPrecip", "wind", "windGust",
         "ptype", "cape", "lclouds", "mclouds", "hclouds", "weatherWarnings",
       ],
-      levels: ["surface"], key,
+      levels: ["surface", "850h", "700h", "500h"], key,
     }),
   });
   if (!response.ok) throw new Error(`Windy API ตอบกลับ ${response.status}`);
@@ -1204,36 +1513,58 @@ function summarizeWindyForecast(payload, locationLabel) {
   const currentClouds = Math.max(
     Number(lowClouds[currentIndex] || 0), Number(mediumClouds[currentIndex] || 0), Number(highClouds[currentIndex] || 0),
   );
+  const cloudMotion = cloudMotionFromWind(payload, currentIndex);
   const minTemperature = horizonTemperatures.length ? Math.min(...horizonTemperatures) : null;
   const maxTemperature = horizonTemperatures.length ? Math.max(...horizonTemperatures) : null;
   const hasSevereRainWarning = severeCode >= 80;
-  const rainAmountText = peakRain >= 0.1
-    ? `ปริมาณสูงสุดราว ${peakRain.toFixed(1)} มิลลิเมตรต่อ 3 ชั่วโมง`
-    : "เป็นสัญญาณฝนอ่อนมากและปริมาณยังไม่ชัดเจน";
+  const rainStrength = peakRain >= 7 ? "ค่อนข้างหนัก" : peakRain >= 2 ? "ปานกลาง" : "เล็กน้อย";
+  const forecastStepMinutes = timestamps.length > 1
+    ? Math.round(Math.abs(Number(timestamps[1]) - Number(timestamps[0])) / 60_000)
+    : null;
   const rainText = firstRain
-    ? `คาดว่าฝนจะเริ่มในช่วงประมาณ ${thaiDateTime(firstRain.timestamp)} ${rainAmountText}`
+    ? `แบบจำลองคาดว่าฝนจะเริ่ม${thaiForecastTime(firstRain.timestamp)} ระดับ${rainStrength}${forecastStepMinutes ? ` โดยข้อมูลแบ่งเป็นช่วง ${forecastStepMinutes} นาที` : ""}`
     : hasSevereRainWarning
-      ? "มีความเสี่ยงฝนใน 24 ชั่วโมงข้างหน้าจากสัญญาณเตือนของแบบจำลอง แต่ยังระบุเวลาเริ่มตกไม่ได้ชัดเจน"
-      : "ยังไม่พบสัญญาณฝนชัดเจนใน 24 ชั่วโมงข้างหน้า";
+      ? "วันนี้มีความเสี่ยงฝน แต่เวลาเริ่มยังไม่ชัดเจน"
+      : "วันนี้ยังไม่เห็นสัญญาณฝนชัดเจน";
   const risks = [];
   if (peakGust >= 17) risks.push(`ลมกระโชกสูงสุดประมาณ ${(peakGust * 3.6).toFixed(0)} กิโลเมตรต่อชั่วโมง`);
   if (severeCode >= 95) risks.push("มีสัญญาณพายุฝนฟ้าคะนอง");
   else if (severeCode >= 80) risks.push("มีสัญญาณฝนตกหนักหรือฝนซู่");
   else if (peakCape >= 1_500) risks.push("บรรยากาศไม่เสถียร มีโอกาสเกิดฝนฟ้าคะนอง");
   const conditions = [];
-  if (currentTemperature !== null) conditions.push(`อุณหภูมิตอนนี้ประมาณ ${currentTemperature.toFixed(0)} องศาเซลเซียส`);
-  if (minTemperature !== null && maxTemperature !== null) conditions.push(`ใน 24 ชั่วโมงอยู่ราว ${minTemperature.toFixed(0)} ถึง ${maxTemperature.toFixed(0)} องศา`);
-  if (currentHumidity !== null) conditions.push(`ความชื้น ${currentHumidity.toFixed(0)} เปอร์เซ็นต์`);
-  if (currentPressure !== null) conditions.push(`ความกดอากาศ ${currentPressure.toFixed(0)} เฮกโตปาสกาล`);
-  if (currentClouds >= 70) conditions.push("เมฆค่อนข้างหนาแน่น");
+  if (currentTemperature !== null) conditions.push(`${currentTemperature.toFixed(0)} องศา`);
+  if (currentHumidity !== null && currentHumidity >= 70) conditions.push(`ความชื้น ${currentHumidity.toFixed(0)} เปอร์เซ็นต์`);
+  if (currentClouds >= 70) conditions.push("เมฆค่อนข้างเยอะ");
+  const cloudMotionText = cloudMotion
+    ? cloudMotion.bearing === null
+      ? `${cloudMotion.layer}แทบไม่เคลื่อนที่`
+      : `${cloudMotion.layer}กำลังเคลื่อนไปทาง${cloudMotion.direction} ด้วยความเร็วประมาณ ${cloudMotion.speedKmh.toFixed(0)} กิโลเมตรต่อชั่วโมง`
+    : "ยังระบุทิศทางการเคลื่อนของเมฆไม่ได้จากข้อมูลรอบนี้";
   const updatedTime = new Intl.DateTimeFormat("th-TH", {
     timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).format(new Date(now));
+  const location = friendlyWeatherLocation(locationLabel);
+  const advice = firstRain || hasSevereRainWarning
+    ? peakRain >= 7 || severeCode >= 80 ? "ถ้าจะออกไปข้างนอก เตรียมร่มและเผื่อเวลาเดินทางไว้ค่ะ" : "พกร่มติดไว้ก็ดีค่ะ"
+    : "ยังออกไปข้างนอกได้ตามปกติค่ะ";
+  const halfHourlyBucket = Math.floor(now / (30 * 60 * 1000));
   return {
     provider: "Windy Point Forecast", locationLabel, rainExpected: Boolean(firstRain) || hasSevereRainWarning,
     firstRainAt: firstRain?.timestamp || null, peakRain, peakGust, peakCape, severeCode,
     currentTemperature, minTemperature, maxTemperature, currentHumidity, currentPressure, currentClouds,
-    message: `อัปเดตเวลา ${updatedTime} น. พยากรณ์สำหรับ ${locationLabel}: ${conditions.join(" ")} ${rainText}${risks.length ? ` และ${risks.join(" ")}` : ""}ค่ะ`,
+    cloudMotion, forecastStepMinutes,
+    message: composeWeatherSpeech({
+      updatedTime,
+      location,
+      conditions,
+      rainText,
+      cloudMotionText,
+      risks,
+      advice,
+      rainExpected: Boolean(firstRain) || hasSevereRainWarning,
+      severe: severeCode >= 80 || peakGust >= 17,
+      variant: halfHourlyBucket,
+    }),
   };
 }
 
@@ -1270,7 +1601,7 @@ function emitEnvironmentalAlert(alert, options = {}) {
   return true;
 }
 
-async function checkEnvironmentalAlerts({ announceForecast = false } = {}) {
+async function checkEnvironmentalAlerts({ announceForecast = false, forceAnnouncement = false } = {}) {
   if (!environmentalState.enabled || !environmentalState.location) {
     return { ok: false, needsLocation: true, message: "ต้องอนุญาตตำแหน่งก่อนค่ะ" };
   }
@@ -1286,15 +1617,20 @@ async function checkEnvironmentalAlerts({ announceForecast = false } = {}) {
     const isNewRainEpisode = forecast.rainExpected && !environmentalState.rainAlertActive;
     if (!forecast.rainExpected) environmentalState.rainAlertActive = false;
     if (forecast.rainExpected) environmentalState.rainAlertActive = true;
-    if (announceForecast || isNewRainEpisode || (!forecast.rainExpected && isHazard)) {
-      emitEnvironmentalAlert({ kind: "weather", title: "NIVA Weather", message: forecast.message, forecast }, {
-        signature: announceForecast
+    const periodicAnnouncementDue = announceForecast
+      && Date.now() - environmentalState.lastForecastAnnouncedAt >= 25 * 60_000;
+    if (forceAnnouncement || periodicAnnouncementDue || isNewRainEpisode || (!forecast.rainExpected && isHazard)) {
+      const emitted = emitEnvironmentalAlert({ kind: "weather", title: "NIVA Weather", message: forecast.message, forecast }, {
+        signature: forceAnnouncement
+          ? `weather-manual:${Date.now()}`
+          : announceForecast
           ? `weather-30m:${halfHourlyBucket}`
           : isNewRainEpisode
             ? `weather-rain-start:${rainWindow}`
             : `weather-hazard:${forecast.severeCode || 0}:${Math.round(forecast.peakGust)}`,
         critical: forecast.severeCode >= 95,
       });
+      if (emitted) environmentalState.lastForecastAnnouncedAt = Date.now();
     }
   } catch (error) {
     result.errors.push(error instanceof Error ? error.message : String(error));
@@ -1327,7 +1663,7 @@ async function updateEnvironmentalLocation(payload) {
     ? String(payload.networkLabel).slice(0, 160)
     : geocodedLabel;
   saveDesktopPreferences();
-  return checkEnvironmentalAlerts({ announceForecast: true });
+  return checkEnvironmentalAlerts({ announceForecast: true, forceAnnouncement: true });
 }
 
 function setEnvironmentalAlertsEnabled(enabled) {
@@ -1344,18 +1680,25 @@ function pickPresenceLine(lines) {
   return line;
 }
 
-function presenceDurationLabel(durationMs) {
-  const minutes = Math.max(1, Math.round(durationMs / 60_000));
-  if (minutes < 60) return `ประมาณ ${minutes} นาที`;
-  const hours = Math.floor(minutes / 60);
-  const remaining = minutes % 60;
-  return remaining ? `ประมาณ ${hours} ชั่วโมง ${remaining} นาที` : `ประมาณ ${hours} ชั่วโมง`;
-}
+const { presenceDurationLabel } = require("./presence-time");
 
 function reportPresence(payload) {
+  if (payload?.reset === true) {
+    presenceAbsentSince = 0;
+    presenceGreetingReady = false;
+    presenceDepartureAnnounced = false;
+    presenceObservedAt = 0;
+    return { present: null, greetingReady: false };
+  }
   const present = typeof payload === "object" ? Boolean(payload?.present) : Boolean(payload);
   const profanityMode = typeof payload === "object" && Boolean(payload?.profanityMode);
   const now = Date.now();
+  if (presenceObservedAt && (now < presenceObservedAt || now - presenceObservedAt > 30_000)) {
+    presenceAbsentSince = 0;
+    presenceGreetingReady = false;
+    presenceDepartureAnnounced = false;
+  }
+  presenceObservedAt = now;
   if (!present) {
     if (!presenceAbsentSince) presenceAbsentSince = now;
     const absentFor = now - presenceAbsentSince;
@@ -1399,7 +1742,7 @@ function reportPresence(payload) {
     presenceGreetingReady = false;
     presenceDepartureAnnounced = false;
     lastPresenceGreetingAt = now;
-    const awayLabel = presenceDurationLabel(absentFor);
+    const awayLabel = `${presenceDurationLabel(absentFor)} นับจากที่กล้องเริ่มตรวจไม่พบ`;
     const politeLines = [
       `ไอซ์กลับมาแล้ว ไปไหนมาคะ หายไป${awayLabel}`,
       `กลับมาแล้วเหรอคะไอซ์ นีว่ารออยู่ตั้ง${awayLabel}`,
@@ -1422,7 +1765,7 @@ function reportPresence(payload) {
     ];
     void speak(pickPresenceLine(profanityMode ? roughLines : politeLines), {
       title: "NIVA Presence",
-      interrupt: true,
+      interrupt: false,
       critical: true,
     });
     void speakMorningBriefing();
@@ -1432,8 +1775,10 @@ function reportPresence(payload) {
   return { present: true, greeted: false };
 }
 
-function readDesktopContext() {
-  return new Promise((resolve) => {
+async function readDesktopContext() {
+  if (!contextAwarenessEnabled) return { available: false, disabled: true };
+  const epoch = contextAwarenessEpoch;
+  const frontmost = await new Promise((resolve) => {
     if (process.platform !== "darwin") return resolve({ available: false });
     const script = [
       'tell application "System Events"',
@@ -1446,12 +1791,31 @@ function readDesktopContext() {
       'return appName & "|||" & windowName',
       'end tell',
     ].join("\n");
-    execFile("osascript", ["-e", script], (error, stdout) => {
+    execFile("osascript", ["-e", script], { timeout: 1500 }, (error, stdout) => {
       if (error) return resolve({ available: false, permissionRequired: true });
       const [appName, windowTitle] = String(stdout || "").trim().split("|||");
       resolve({ available: true, appName: appName || "", windowTitle: windowTitle || "", observedAt: new Date().toISOString() });
     });
   });
+  if (BROWSERS.has(frontmost.appName)) {
+    const browser = frontmost.appName;
+    const expression = browser === "Safari" ? "URL of current tab of front window" : "URL of active tab of front window";
+    try {
+      frontmost.url = await new Promise((resolve, reject) => execFile("osascript", ["-e", `tell application ${JSON.stringify(browser)} to return ${expression}`], { timeout: 1500 }, (error, stdout) => error ? reject(error) : resolve(String(stdout || "").trim())));
+    } catch { /* Browser permission may not be granted; app/window metadata is still useful. */ }
+  }
+  if (!contextAwarenessEnabled || epoch !== contextAwarenessEpoch) return { available: false, disabled: true };
+  const context = sanitizeForegroundContext(frontmost);
+  if (context.available && BROWSERS.has(context.appName)) {
+    try { context.target = await browserTarget(context.appName); } catch { /* Read-only metadata remains available. */ }
+  }
+  const isNiva = /^(?:niva(?:[ -]desktop)?|electron)$/i.test(context.appName || "") || context.appName === app.getName();
+  if (!isNiva && context.available) lastOwnerContext = context;
+  if (isNiva && lastOwnerContext && Date.now() - Date.parse(lastOwnerContext.observedAt) < 60_000) {
+    return { ...lastOwnerContext, source: "last-owner-window", isCurrent: false };
+  }
+  if (isNiva) return { available: false, reason: "no_recent_owner_window" };
+  return { ...context, source: "foreground-window", isCurrent: true };
 }
 
 async function pollDesktopContext() {
@@ -1635,27 +1999,56 @@ function setBackgroundAssistantState(enabled) {
   return { enabled: backgroundAssistantEnabled };
 }
 
-async function backendIsReady() {
+async function backendIsReady(url = backendUrl, requireCompatible = false) {
   try {
-    const response = await fetch(`${backendUrl.replace(/\/$/, "")}/health`);
-    return response.ok;
+    const endpoint = requireCompatible ? "/health/build" : "/health";
+    const response = await fetch(`${url.replace(/\/$/, "")}${endpoint}`);
+    if (!response.ok) return false;
+    if (!requireCompatible) return true;
+    const payload = await response.json();
+    return payload?.protocol === BACKEND_PROTOCOL_VERSION;
   } catch {
     return false;
   }
 }
 
 async function ensureLocalBackend() {
-  if (await backendIsReady()) {
+  function saveEditorConnection() {
+    const url = new URL(backendUrl);
+    if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return;
+    const directory = path.join(backendDirectory, "data");
+    fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+    fs.writeFileSync(path.join(directory, "editor-connection.json"), JSON.stringify({backendUrl: url.origin}), {mode: 0o600});
+  }
+  if (process.env.NIVA_BACKEND_URL && await backendIsReady(backendUrl)) {
+    saveEditorConnection();
     return;
   }
+
+  if (await backendIsReady(backendUrl, true)) { saveEditorConnection(); return; }
 
   if (!fs.existsSync(backendDirectory)) {
     return;
   }
 
+  let selectedPort = 8000;
+  for (let port = 8000; port <= 8010; port += 1) {
+    const candidate = `http://127.0.0.1:${port}`;
+    if (await backendIsReady(candidate, true)) {
+      backendUrl = candidate;
+      saveEditorConnection();
+      return;
+    }
+    if (!await backendIsReady(candidate)) {
+      selectedPort = port;
+      backendUrl = candidate;
+      break;
+    }
+  }
+
   backendProcess = spawn(
     "uv",
-    ["run", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+    ["run", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(selectedPort)],
     {
       cwd: backendDirectory,
       env: process.env,
@@ -1669,7 +2062,8 @@ async function ensureLocalBackend() {
 
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 250));
-    if (await backendIsReady()) {
+    if (await backendIsReady(backendUrl, true)) {
+      saveEditorConnection();
       return;
     }
   }
@@ -1910,6 +2304,19 @@ app.whenReady().then(async () => {
     };
   });
 
+  ipcMain.handle("niva:pick-project", async () => {
+    const result = await dialog.showOpenDialog({
+      title: "Choose a project for NIVA",
+      buttonLabel: "Choose project",
+      properties: ["openDirectory", "createDirectory"],
+    });
+
+    return {
+      ok: !result.canceled && Boolean(result.filePaths[0]),
+      path: result.filePaths[0] || "",
+    };
+  });
+
   ipcMain.handle("niva:run-command", async (_event, payload) => {
     const command = String(payload?.command || "").trim();
     if (!command) {
@@ -1979,8 +2386,70 @@ app.whenReady().then(async () => {
     };
   });
 
-  ipcMain.handle("niva:browser-action", async (_event, payload) => executeBrowserAction(payload));
-  ipcMain.handle("niva:desktop-action", async (_event, payload) => executeDesktopAction(payload));
+  ipcMain.handle("niva:browser-action", async (_event, payload) => {
+    const standalone = ["browser.inspect_context", "browser.tabs", "browser.active_tab"].includes(payload?.type) || String(payload?.type).startsWith("browser.media_");
+    const runId = String(payload?.input?.runId || (standalone ? randomUUID() : ""));
+    if (!runId) throw new Error("Browser actions require an execution ID");
+    if (new EffectReceipts(path.join(app.getPath("userData"), "effect-receipts")).has({ cancelledRun: runId })) throw new Error("Browser run was cancelled");
+    let run = browserRuns.get(runId);
+    if (!run) {
+      if (browserRuns.size >= 500) {
+        for (const [id, value] of browserRuns) {
+          if (!value.children.size) browserRuns.delete(id);
+          if (browserRuns.size < 400) break;
+        }
+      }
+      if (browserRuns.size >= 500) throw new Error("Too many active browser runs");
+      run = { cancelled: false, children: new Set(), receipts: new Set(), target: null };
+      browserRuns.set(runId, run);
+    }
+    if (run.cancelled) throw new Error("Browser run cancelled");
+    const readOnly = ["browser.inspect_context", "browser.tabs", "browser.active_tab"].includes(payload.type);
+    const receipt = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    if (!readOnly && run.receipts.has(receipt)) throw new Error("Repeated browser effect blocked; inspect state before retrying");
+    if (!readOnly) {
+      claimDesktopEffect({ runId, type: payload.type, input: payload.input || {} });
+      run.receipts.add(receipt);
+    }
+    const target = run.ownedTarget || payload.input?.expectedTarget;
+    const needsTarget = !readOnly && !["browser.navigate_to_url", "browser.open_url"].includes(payload.type) && !String(payload.type).startsWith("browser.media_");
+    if (needsTarget && !target) throw new Error("No pinned browser target; focus the intended tab and submit again");
+    if (target && needsTarget) {
+      const current = await browserTarget(target.browserApp);
+      if (JSON.stringify(current) !== JSON.stringify(target)) throw new Error("Browser target changed; submit again");
+      run.target = current;
+    }
+    try {
+      return await browserRunContext.run(run, () => executeBrowserAction(payload));
+    } finally {
+      if (standalone && !payload.input?.runId) browserRuns.delete(runId);
+    }
+  });
+  ipcMain.handle("niva:cancel-desktop-run", (_event, runId) => {
+    let run = browserRuns.get(String(runId));
+    if (!run) {
+      if (browserRuns.size >= 500) return { ok: false };
+      run = { cancelled: true, children: new Set(), receipts: new Set(), target: null };
+      browserRuns.set(String(runId), run);
+    }
+    run.cancelled = true;
+    try { claimDesktopEffect({ cancelledRun: String(runId) }); } catch { /* Already cancelled. */ }
+    for (const child of run.children) child.kill("SIGTERM");
+    return { ok: true };
+  });
+  ipcMain.handle("niva:desktop-action", async (_event, payload) => {
+    const runId = String(payload?.input?.runId || randomUUID());
+    const ledger = new EffectReceipts(path.join(app.getPath("userData"), "effect-receipts"));
+    if (ledger.has({ cancelledRun: runId })) throw new Error("Desktop run was cancelled");
+    let run = browserRuns.get(runId);
+    if (!run) {
+      run = {cancelled: false, children: new Set(), receipts: new Set(), target: null};
+      browserRuns.set(runId, run);
+    }
+    if (run.cancelled) throw new Error("Desktop run cancelled");
+    claimDesktopEffect({runId, type: payload.type, input: payload.input || {}});
+    return browserRunContext.run(run, () => executeDesktopAction(payload));
+  });
   ipcMain.handle("niva:get-social-notifications", () => ({ enabled: socialNotificationsEnabled }));
   ipcMain.handle("niva:set-social-notifications", (_event, enabled) => {
     socialNotificationsEnabled = Boolean(enabled);
@@ -2022,6 +2491,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("niva:voice-diagnostic", (_event, payload) => writeVoiceDiagnostic(payload));
 
   ipcMain.handle("niva:battery-status", () => readBatteryState());
+  ipcMain.handle("niva:system-temperature", () => readSystemTemperature());
   ipcMain.handle("niva:suppress-full-charge-nag", () => suppressFullChargeNag());
   ipcMain.handle("niva:set-low-power-mode", (_event, enabled) => setLowPowerMode(enabled));
   ipcMain.handle("niva:list-reminders", () => readReminders());
@@ -2045,6 +2515,14 @@ app.whenReady().then(async () => {
     return { ok: true };
   });
   ipcMain.handle("niva:desktop-context", () => readDesktopContext());
+  ipcMain.handle("niva:context-awareness", (_event, enabled) => {
+    contextAwarenessEpoch += 1;
+    contextAwarenessEnabled = enabled === true;
+    lastOwnerContext = null;
+    lastDesktopContext = "";
+    if (contextAwarenessEnabled) void pollDesktopContext();
+    return { enabled: contextAwarenessEnabled };
+  });
   ipcMain.handle("niva:routine-status", () => routineStatus());
   ipcMain.handle("niva:list-daily-plans", () => readDailyPlans());
   ipcMain.handle("niva:create-daily-plan", (_event, payload) => createDailyPlan(payload));

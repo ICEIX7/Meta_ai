@@ -80,3 +80,57 @@ def test_memory_service_can_correct_and_forget_one_memory(monkeypatch):
     assert service.delete_long_term(memory.id) is True
     assert service.long_term() == []
     assert service.delete_long_term(memory.id) is False
+
+
+def test_typed_memory_helpers_and_temporary_expiry(monkeypatch):
+    from app.memory import service as service_module
+    from app.memory.repository import MemoryRepository
+
+    repository = MemoryRepository()
+    monkeypatch.setattr(service_module, "memory_repository", repository)
+    service = MemoryService()
+
+    profile = service.remember_profile("ผู้ใช้ชื่อไอซ์")
+    temporary = service.remember_temporary("กำลังคุยเรื่องฝน", ttl_minutes=-1)
+
+    assert profile.memory_type == "profile"
+    assert temporary.memory_type == "temporary"
+    assert temporary.metadata["expires_at"]
+    assert temporary not in service.relevant("ฝนจะตกไหม")
+
+
+def test_memory_topic_gate_blocks_unrelated_battery_episode(monkeypatch):
+    from app.memory import service as service_module
+    from app.memory.repository import MemoryRepository
+
+    repository = MemoryRepository()
+    monkeypatch.setattr(service_module, "memory_repository", repository)
+    service = MemoryService()
+    battery = service.remember_episode(
+        "แบตเต็มแล้ว ให้ดึงสายชาร์จออก",
+        topic="battery",
+    )
+    relationship = service.remember_episode(
+        "คุยเรื่องแฟนของไอซ์",
+        topic="relationship",
+    )
+
+    result = service.relevant("แฟนไอซ์สวยไหม")
+
+    assert relationship in result
+    assert battery not in result
+
+
+def test_memory_deduplicates_same_type_and_content(monkeypatch):
+    from app.memory import service as service_module
+    from app.memory.repository import MemoryRepository
+
+    repository = MemoryRepository()
+    monkeypatch.setattr(service_module, "memory_repository", repository)
+    service = MemoryService()
+
+    first = service.remember_preference("ชอบคำตอบสั้น")
+    second = service.remember_preference("ชอบคำตอบสั้น")
+
+    assert first.id == second.id
+    assert len(service.long_term()) == 1

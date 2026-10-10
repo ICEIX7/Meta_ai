@@ -1,4 +1,4 @@
-import { selectRuntimeModel, selectRuntimeProfile } from "@/lib/api";
+import { selectRuntimeProfile } from "@/lib/api";
 import type { RuntimeModelsResponse } from "@/lib/types";
 
 export type RuntimeSelectionKind = "profile" | "provider";
@@ -74,22 +74,23 @@ export async function restoreRuntimeSelection(
 ): Promise<RestoredRuntimeSelection> {
   const stored = readRuntimeSelection();
 
-  if (stored.kind === "provider" && stored.provider && isConfiguredProvider(response, stored.provider)) {
-    const current = response.models.find((model) => model.provider === stored.provider);
-    const shouldSelect = response.current !== stored.provider || (stored.model && current?.model !== stored.model);
-
-    if (shouldSelect) {
-      try {
-        const selected = await selectRuntimeModel(stored.provider, stored.model);
-        persistRuntimeProviderSelection(selected, stored.provider, stored.model || currentRuntimeModel(selected));
-        return { kind: "provider", response: selected };
-      } catch {
-        return { kind: "provider", response };
-      }
+  if (stored.kind === "provider") {
+    // A one-off provider choice must not silently pin every future request to
+    // Typhoon/Ollama. Restore the profile and let the backend task router pick
+    // the appropriate provider for each new command.
+    const profile = stored.profile && isConfiguredProfile(response, stored.profile)
+      ? stored.profile
+      : response.active_profile;
+    try {
+      const selected = response.active_profile === profile
+        ? response
+        : await selectRuntimeProfile(profile);
+      persistRuntimeProfileSelection(selected);
+      return { kind: "profile", response: selected };
+    } catch {
+      persistRuntimeProfileSelection(response);
+      return { kind: "profile", response };
     }
-
-    persistRuntimeProviderSelection(response, stored.provider, stored.model || currentRuntimeModel(response));
-    return { kind: "provider", response };
   }
 
   if (stored.kind === "profile" && stored.profile && isConfiguredProfile(response, stored.profile)) {
@@ -121,10 +122,6 @@ function writeRuntimeSelection(selection: StoredRuntimeSelection) {
 
 function currentRuntimeModel(response: RuntimeModelsResponse) {
   return response.models.find((model) => model.current || model.provider === response.current)?.model || "";
-}
-
-function isConfiguredProvider(response: RuntimeModelsResponse, provider: string) {
-  return response.models.some((model) => model.provider === provider && model.configured);
 }
 
 function isConfiguredProfile(response: RuntimeModelsResponse, profile: string) {

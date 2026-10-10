@@ -16,6 +16,10 @@ IntentType = Literal[
     "voice_command",
     "vision_command",
     "remember",
+    "conversation_control",
+    "weather_query",
+    "traffic_query",
+    "system_query",
     "time_query",
     "question",
     "unknown",
@@ -36,3 +40,5 @@ class RoutedIntent(BaseModel):
     actions: list[IntentAction] = Field(default_factory=list)
     should_use_llm: bool = True
     memory_tags: list[str] = Field(default_factory=list)
+    matched_rule: str | None = None
+    rule_priority: int | None = None
