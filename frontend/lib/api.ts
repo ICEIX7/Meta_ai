@@ -15,18 +15,44 @@ import type {
   ApprovalItem,
 } from "@/lib/types";
 
-const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+import { backendBaseUrl, pairingHeaders, reportBackendStatus } from "@/lib/backend-connection";
+import {consumeExecutionStream} from './execution-stream';
+
+
+export type CanvaConnection = { configured: boolean; connected: boolean; connection_verified: boolean; generation_enabled: boolean; redirect_uri: string };
+export type BackgroundTask = { id: string; chat_id: string; command: string; status: string; recovered?: boolean; recovery_acknowledged?: boolean; progress?: { label: string; detail: string }; error?: string; result?: { response?: unknown; ok: boolean; error?: string } | null };
+export const listBackgroundTasks = () => request<{ tasks: BackgroundTask[] }>("/os/tasks");
+export const secretaryCommand = (text:string) => request<{text:string|null}>('/runtime/secretary/command',{method:'POST',body:JSON.stringify({text})});
+export type WorkActivity = { available: boolean; project?: string; file?: string; active_minutes?: number; open_minutes?: number; dirty?: boolean; errors?: number; git_available?: boolean; changed_files?: number | null; ahead?: number | null; focused?: boolean };
+export const getWorkActivity = () => request<WorkActivity>("/editor/work-activity");
+export const cancelBackgroundTask = (id: string) => request<{ ok: boolean }>(`/os/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+export const startBackgroundTask = (command: string, context: Record<string, unknown>, checkpoint: boolean) => request<BackgroundTask>("/os/tasks", { method: "POST", body: JSON.stringify({ command, context, checkpoint, source: "desktop-background-task" }) });
+export const getCanvaConnection = () => request<CanvaConnection>("/integrations/canva/status");
+export const connectCanva = () => request<{ url: string }>("/integrations/canva/connect", { method: "POST" });
+export const disconnectCanva = () => request<{ connected: boolean }>("/integrations/canva/disconnect", { method: "POST" });
+export type CanvaJob = { ok: boolean; job_id: string; status: string; design_created: boolean; error?: string; design?: { id: string; urls?: { edit_url?: string } } | null };
+export const getCanvaJob = (id: string, signal?: AbortSignal) => request<CanvaJob>(`/integrations/canva/jobs/${encodeURIComponent(id)}`, { signal });
+export type ReviewerSettings = { provider: string; providers: Array<{ provider: string; configured: boolean }>; requires_per_chat_consent: boolean };
+export const getReviewerSettings = () => request<ReviewerSettings>("/runtime/reviewer");
+export type CloudTextStatus={enabled:boolean;available:boolean;model:string;provider?:string;free_tier?:boolean;voice_local_only:boolean;quota_blocked?:boolean};
+export const getCloudTextStatus=()=>request<CloudTextStatus>('/runtime/cloud-text');
+export const setCloudTextEnabled=(enabled:boolean)=>request<CloudTextStatus>('/runtime/cloud-text',{method:'POST',body:JSON.stringify({enabled,approved:true})});
+export const selectReviewer = (provider: string) => request<ReviewerSettings>("/runtime/reviewer", { method: "POST", body: JSON.stringify({ provider, approved: true }) });
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const backendBase = await backendBaseUrl();
   const response = await fetch(`${backendBase}${path}`, {
+    ...init,
     headers: {
       "Content-Type": "application/json",
+      ...pairingHeaders(backendBase),
       ...(init?.headers || {}),
     },
-    ...init,
+    redirect: "error",
   });
 
   if (!response.ok) {
+    reportBackendStatus(response.status);
     let detail = `${response.status} ${response.statusText}`;
 
     try {
@@ -86,14 +112,19 @@ export type ProjectWorkspacesResponse = {
   projects: ProjectWorkspace[];
 };
 
-export function getProjectWorkspaces() {
-  return request<ProjectWorkspacesResponse>("/runtime/projects");
+export function getProjectWorkspaces(chatId?: string) {
+  return request<ProjectWorkspacesResponse>(`/runtime/projects${chatId ? `?chat_id=${encodeURIComponent(chatId)}` : ""}`);
 }
 
-export function selectProjectWorkspace(path: string) {
-  return request<ProjectWorkspacesResponse>(path ? "/runtime/projects/select" : "/runtime/projects/clear", {
+export type ProjectDiscovery = { status: "resolved" | "ambiguous" | "needs_confirmation" | "unavailable"; path: string | null; source: string; candidates: Array<{ path: string; name: string; sources: string[]; strong: boolean }>; limitations: string[] };
+export const discoverProjectWorkspace = (chatId: string, context: Record<string, unknown>, bind = true, command = "") => request<ProjectWorkspacesResponse & {discovery: ProjectDiscovery}>("/runtime/projects/discover", {
+  method: "POST", body: JSON.stringify({context_task_id: chatId, context, bind, command}),
+});
+
+export function selectProjectWorkspace(path: string, chatId?: string) {
+  return request<ProjectWorkspacesResponse>(chatId ? "/runtime/projects/bind" : path ? "/runtime/projects/select" : "/runtime/projects/clear", {
     method: "POST",
-    body: JSON.stringify({ path, approved: true }),
+    body: JSON.stringify({ path, approved: true, context_task_id: chatId || "" }),
   });
 }
 
@@ -121,13 +152,15 @@ export function runOSCommand(
 }
 
 export type ExecutionEvent = {
-  event: "started" | "planning" | "progress" | "verified" | "completed" | "failed" | "cancelled" | "closed";
+  event: "started" | "planning" | "progress" | "heartbeat" | "response_reset" | "response_delta" | "verified" | "completed" | "failed" | "cancelled" | "closed";
+  text?: string;
   run_id: string;
   step_id?: string;
   label?: string;
   detail?: string;
   status?: "running" | "success" | "failed";
   ok?: boolean;
+  pending_client_actions?: boolean;
   error?: string;
   result?: AIOSResult;
 };
@@ -140,28 +173,16 @@ export async function streamOSCommand(
   onEvent: (event: ExecutionEvent) => void,
   signal?: AbortSignal,
 ) {
-  const response = await fetch(`${backendBase}/os/run/stream`, {
+  const backendBase = await backendBaseUrl();
+  return consumeExecutionStream<ExecutionEvent>(`${backendBase}/os/run/stream`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...pairingHeaders(backendBase) },
+    redirect: "error",
     body: JSON.stringify({ command, checkpoint, context, source }),
     signal,
-  });
-  if (!response.ok || !response.body) throw new Error(`${response.status} ${response.statusText}`);
-  const runId = response.headers.get("X-NIVA-Run-Id") || "";
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-    for (const line of lines) {
-      if (line.trim()) onEvent(JSON.parse(line) as ExecutionEvent);
-    }
-    if (done) break;
-  }
-  return runId;
+  },onEvent,{onStatus:reportBackendStatus,abandon:runId=>{void fetch(`${backendBase}/os/runs/${encodeURIComponent(runId)}/cancel`,{
+    method:'POST',headers:pairingHeaders(backendBase),redirect:'error',signal:AbortSignal.timeout(5000),
+  }).catch(()=>undefined);}});
 }
 
 export function cancelOSCommand(runId: string) {
@@ -225,26 +246,52 @@ export function saveVoiceCorrection(heard: string, correct: string) {
   });
 }
 
-export async function transcribeVoice(audio: Blob) {
+export async function previewVoice(audio: Blob, utteranceId: string, signal?: AbortSignal): Promise<{text:string;draft_only:true;available:boolean;voice_decision:'discard'}> {
+  const base = await backendBaseUrl();
+  const response = await fetch(`${base}/runtime/voice/preview?utterance_id=${encodeURIComponent(utteranceId)}`, {
+    method:'POST', body:audio, signal:signal?AbortSignal.any([signal,AbortSignal.timeout(6000)]):AbortSignal.timeout(6000),
+    redirect:'error', headers:{...pairingHeaders(base),'Content-Type':'audio/wav'},
+  });
+  if (!response.ok) throw new Error('Voice preview unavailable');
+  return response.json();
+}
+
+export async function transcribeVoice(audio: Blob, signal?: AbortSignal) {
+  const backendBase = await backendBaseUrl();
   type VoiceTranscription = {
+    voice_context_id?: string;
+    audio_quality?: { available: boolean; warnings: string[]; delivery_cues: string[]; clipping_ratio?: number; speech_rms_dbfs?: number; peak_dbfs?: number; vocal_mode?: "speech" | "melodic_vocalization" | "uncertain"; vocal_mode_confidence?: number; affective_delivery?: { label: string; confidence: number; evidence: string[] } };
+    dictionary_suggestions?: Array<{ heard: string; correct: string }>;
     text: string;
     model: string;
     provider?: string;
     agreement?: number;
     confidence?: number;
     confidence_kind?: string;
+    raw_text?: string;
+    suggested_text?: string | null;
+    uncertain_spans?: Array<{ start: number; end: number; text: string; alternative: string; provider: string }>;
+    word_confidence_available?: boolean;
     voice_decision?: "discard" | "repeat" | "accept";
+    overlap?: { verified?: boolean; detected?: boolean | null; reason?: string; review_passed?: boolean };
     needs_confirmation?: boolean;
     no_speech?: boolean;
     rejection_reason?: string;
-    vad?: { verified?: boolean; speech?: boolean; speech_ms?: number; reason?: string };
+    melodic_input?: boolean;
+    vad?: { verified?: boolean; speech?: boolean; speech_ms?: number; reason?: string; peak_probability?: number };
     candidates?: Array<{ provider: string; text: string }>;
   };
 
   const requestTranscription = () => new Promise<VoiceTranscription>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      if (signal?.aborted) { reject(new DOMException("Voice cancelled", "AbortError")); return; }
+      const abort = () => xhr.abort();
+      signal?.addEventListener("abort", abort, {once:true});
+      xhr.onloadend = () => signal?.removeEventListener("abort", abort);
+      xhr.onabort = () => reject(new DOMException("Voice cancelled", "AbortError"));
       xhr.open("POST", `${backendBase}/runtime/voice/transcribe`);
       xhr.setRequestHeader("Content-Type", audio.type || "audio/wav");
+      for (const [name, value] of Object.entries(pairingHeaders(backendBase))) xhr.setRequestHeader(name, value);
       xhr.responseType = "json";
       xhr.timeout = 45_000;
       xhr.onload = () => {
@@ -252,7 +299,9 @@ export async function transcribeVoice(audio: Blob) {
           resolve(xhr.response);
           return;
         }
-        const error = new Error(`ASR ${xhr.status}`) as Error & { status?: number };
+        reportBackendStatus(xhr.status);
+        const detail = typeof xhr.response?.detail === "string" ? xhr.response.detail : "";
+        const error = new Error(detail || `ASR ${xhr.status}`) as Error & { status?: number };
         error.status = xhr.status;
         reject(error);
       };
@@ -261,14 +310,9 @@ export async function transcribeVoice(audio: Blob) {
       xhr.send(audio);
     });
 
-  try {
-    return await requestTranscription();
-  } catch (error) {
-    const status = (error as Error & { status?: number }).status;
-    if (![429, 502, 503, 504].includes(status || 0)) throw error;
-    await new Promise((resolve) => window.setTimeout(resolve, 450));
-    return requestTranscription();
-  }
+  // A retry can cold-load the same model again and double an already long wait.
+  // Let the user explicitly start another recording after a visible failure.
+  return requestTranscription();
 }
 
 export function analyzeVision(
@@ -290,6 +334,12 @@ export function analyzeVision(
 export function health() {
   return request("/health");
 }
+
+export function requestAutomation<T>(path:string,method='GET',data?:unknown) {
+  return request<T>(`/automation${path}`,{method,signal:AbortSignal.timeout(20_000),...(data===undefined?{}:{body:JSON.stringify(data)})});
+}
+
+export const acknowledgeTaskRecovery = (id:string,chat_id:string) => request(`/os/tasks/${encodeURIComponent(id)}/acknowledge-recovery`,{method:'POST',body:JSON.stringify({chat_id,acknowledged:true})});
 
 export function listApprovals() {
   return request<ApprovalItem[]>("/approvals");

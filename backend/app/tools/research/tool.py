@@ -12,6 +12,7 @@ import httpx
 from app.config.settings import settings
 from app.llm.service import llm_service
 from app.tools.base import Tool
+from app.voice.music_spelling import music_title_spelling
 
 
 class _ReadableHTML(HTMLParser):
@@ -40,7 +41,12 @@ class ResearchTool(Tool):
     name = "research"
     capability = "web_research"
     description = "Read public pages and find popular YouTube videos"
-    schema = {"required": ["action"]}
+    schema = {"type": "object", "required": ["action"], "properties": {
+        "action": {"enum": ["read_url", "summarize_url", "youtube_search", "search_web"]},
+        "query": {"type": "string", "maxLength": 2000},
+        "url": {"type": "string", "maxLength": 4000},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 8},
+    }}
 
     async def execute(self, arguments: dict):
         action = arguments.get("action")
@@ -228,8 +234,18 @@ class ResearchTool(Tool):
             query,
             flags=re.IGNORECASE,
         )
-        cleaned = re.sub(r"^(?:นีว่า\s*)?(?:ช่วย\s*)?(?:เปิด|เล่น|ค้นหา)\s*(?:เพลง|มิวสิกวิดีโอ)?\s*", "", cleaned)
-        return " ".join(cleaned.split()).strip() or query.strip()
+        cleaned = re.sub(r"^(?:(?:นีว่า|นี่ว่า|นี้ว่า|นิวา|ในว่า|niva)\s*)?(?:ช่วย\s*)?(?:เปิด|เล่น|ค้นหา)\s*(?:เพลง|มิวสิกวิดีโอ)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*(?:ให้หน่อย|หน่อย|ครับ|ค่ะ)[.!?]*$", "", cleaned)
+        return music_title_spelling(" ".join(cleaned.split()).strip() or query.strip())
+
+    @staticmethod
+    def youtube_title_matches(query: str, title: str) -> bool:
+        query = ResearchTool._clean_youtube_music_query(query)
+        terms = re.findall(r"[a-z0-9]+|[\u0E00-\u0E7F]+", query.casefold())
+        title_tokens = re.findall(r"[a-z0-9]+|[\u0E00-\u0E7F]+", title.casefold())
+        return bool(terms) and all(
+            term in title_tokens if re.fullmatch(r"[a-z0-9]+", term) else any(term in token for token in title_tokens)
+            for term in terms)
 
     @staticmethod
     def _youtube_title_score(query: str, title: str) -> tuple[int, int, int, int, int]:

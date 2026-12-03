@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator
 from app.ai_os.service import ai_os_service
 from app.streaming.progress import reset_progress_reporter, set_progress_reporter
 from app.executor.safety import RunScope, run_scope, effect_ledger
+from app.streaming.response import response_reporter
 
 
 @dataclass
@@ -21,8 +22,9 @@ class ExecutionSession:
 
 
 class ExecutionStreamService:
-    def __init__(self):
+    def __init__(self, heartbeat_seconds=10):
         self._sessions: dict[str, ExecutionSession] = {}
+        self.heartbeat_seconds = heartbeat_seconds
 
     def create(self, command: str, request_id: str = "") -> ExecutionSession:
         if request_id:
@@ -44,6 +46,10 @@ class ExecutionStreamService:
             await emit("progress", step_id=step_id, label=label, detail=detail, status=status)
 
         token = set_progress_reporter(progress)
+        async def response(event, text):
+            if not session.cancelled:
+                await emit(event, text=text)
+        response_token = response_reporter.set(response)
         request = kwargs.get("request_context") or {}
         session.scope = RunScope(session.id, str(request.get("project_workspace") or ""))
         scope_token = run_scope.set(session.scope)
@@ -55,7 +61,13 @@ class ExecutionStreamService:
                 await emit("cancelled", label="Execution stopped")
                 return
             verification_passed = result.verification is None or bool(result.verification.get("passed"))
-            await emit("verified", label="Result checked", ok=result.ok and verification_passed,
+            client_pending = any(
+                str(action.get("type", "")).startswith(("browser.", "desktop.", "biometric."))
+                and action.get("status") not in {"success", "completed", "verified"}
+                for action in result.actions
+            )
+            await emit("verified", label="Result checked", ok=result.ok and verification_passed and not client_pending,
+                       pending_client_actions=client_pending,
                        verification=result.verification)
             await emit("completed", label="Response ready", result=result.model_dump(mode="json"))
         except asyncio.CancelledError:
@@ -65,12 +77,17 @@ class ExecutionStreamService:
         finally:
             run_scope.reset(scope_token)
             reset_progress_reporter(token)
+            response_reporter.reset(response_token)
             await session.queue.put({"event": "closed", "run_id": session.id})
 
     async def events(self, session: ExecutionSession) -> AsyncIterator[str]:
         try:
             while True:
-                event = await session.queue.get()
+                try:
+                    event = await asyncio.wait_for(session.queue.get(), timeout=self.heartbeat_seconds)
+                except TimeoutError:
+                    yield json.dumps({"event":"heartbeat","run_id":session.id}) + "\n"
+                    continue
                 yield json.dumps(event, ensure_ascii=False) + "\n"
                 if event["event"] == "closed":
                     break

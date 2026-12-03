@@ -40,14 +40,23 @@ async def decide_approval(
     approval_id: str,
     data: ApprovalDecisionRequest,
 ):
-    from app.executor.safety import RunScope, run_scope
-    from app.runtime.workspaces import workspace_service
     try:
         item = approval_service._find(approval_id)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
-    if data.approved and item.workspace and workspace_service.state().get("current") != item.workspace:
+    from app.ai_os.service import ai_os_service
+    async with ai_os_service._project_command_lock:
+        return await _scoped_decision(approval_id, data, item)
+
+
+async def _scoped_decision(approval_id, data, item):
+    from app.executor.safety import RunScope, run_scope
+    from app.runtime.workspaces import workspace_service
+    if data.approved and item.workspace and not workspace_service.is_authorized(item.workspace):
         raise HTTPException(409, "Approval project changed; return to the original project or request a new plan")
+    if data.approved and item.workspace:
+        from pathlib import Path
+        workspace_service._rebind(Path(item.workspace).resolve())
     token = run_scope.set(RunScope(f"approval:{approval_id}", item.workspace, editor_snapshot_id=item.editor_snapshot_id))
     try:
         return await _decide_approval(approval_id, data)

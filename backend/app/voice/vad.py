@@ -40,6 +40,16 @@ class SpeechDetector:
         if rate != 16000:
             divisor = math.gcd(rate, 16000)
             samples = resample_poly(samples, 16000 // divisor, rate // divisor).astype(np.float32)
+        # Silero is less reliable on very quiet laptop captures. Normalize only
+        # plausible non-silent input and retain the measured gain as evidence;
+        # this cannot turn silence into verified speech because duration and
+        # strong-probability requirements below still apply.
+        input_rms = float(np.sqrt(np.mean(samples ** 2)))
+        input_peak = float(np.max(np.abs(samples)))
+        gain = 1.0
+        if input_rms >= .00025 and input_peak >= .0008:
+            gain = min(6.0, .92 / max(input_peak, 1e-8), max(1.0, .035 / input_rms))
+            samples = np.clip(samples * gain, -1.0, 1.0)
         path = str(Path(settings.voice_vad_model_path).expanduser().resolve())
         with self._lock:
             if self._session is None or self._path != path:
@@ -51,7 +61,8 @@ class SpeechDetector:
         # Recurrent state belongs to this utterance, never shared between requests.
         state = np.zeros((2, 1, 128), dtype=np.float32)
         context = np.zeros((1, 64), dtype=np.float32)
-        active_ms = longest_ms = run_ms = peak = 0.0
+        active_ms = longest_ms = run_ms = peak = strong_ms = 0.0
+        first_speech_ms = last_speech_ms = None
         for offset in range(0, len(samples), 512):
             chunk = samples[offset:offset + 512]
             duration_ms = len(chunk) / 16
@@ -61,16 +72,25 @@ class SpeechDetector:
             context = inputs[:, -64:]
             probability = float(prediction.reshape(-1)[0])
             peak = max(peak, probability)
+            if probability >= max(0.8, settings.voice_vad_threshold):
+                strong_ms += duration_ms
             if probability >= settings.voice_vad_threshold:
+                if first_speech_ms is None:
+                    first_speech_ms = offset / 16
+                last_speech_ms = offset / 16 + duration_ms
                 active_ms += duration_ms
                 run_ms += duration_ms
                 longest_ms = max(longest_ms, run_ms)
             else:
                 run_ms = 0.0
-        speech = longest_ms >= settings.voice_vad_min_speech_ms
+        speech = longest_ms >= settings.voice_vad_min_speech_ms and strong_ms >= 128
         return {"verified": True, "speech": speech, "provider": "silero-onnx",
                 "speech_ms": round(active_ms), "longest_speech_ms": round(longest_ms),
+                "strong_speech_ms": round(strong_ms),
                 "duration_ms": round(len(samples) / 16), "peak_probability": round(peak, 4),
+                "input_rms_dbfs": round(20 * math.log10(max(input_rms, 1e-8)), 1),
+                "analysis_gain": round(gain, 3),
+                "first_speech_ms": first_speech_ms, "last_speech_ms": last_speech_ms,
                 "reason": "speech_detected" if speech else "no_speech_detected"}
 
 

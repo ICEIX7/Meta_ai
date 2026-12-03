@@ -43,7 +43,12 @@ class PlannerPrompt:
 
     def system(self) -> str:
 
-        return self.path.read_text(encoding="utf-8")
+        return self.path.read_text(encoding="utf-8") + "\n" + (
+            "Use only registered tools and their declared action schemas. Registration does not prove connectivity, credentials or owner permission. "
+            "Never invent a Canva, document or editor action that is absent from the tool schemas. "
+            "Plan observable verification after effects; a URL opened is not proof a document was created. "
+            "Ask for missing task inputs and stop on missing capabilities or repeated failure rather than simulating success."
+        )
 
 
 planner_prompt = PlannerPrompt(registry=tool_registry)

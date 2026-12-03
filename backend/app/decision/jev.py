@@ -11,14 +11,14 @@ class JevDecisionService:
 
     def status(self) -> dict[str, Any]:
         return {
-            "enabled": settings.jev_enabled,
-            "configured": bool(settings.jev_api_key),
+            "enabled": settings.jev_enabled and not settings.local_models_only,
+            "configured": bool(settings.jev_api_key) and not settings.local_models_only,
             "model": settings.jev_model,
             "role": "typed project decisions and risk assessment; not chat or code generation",
         }
 
     async def evaluate(self, state: Any, questions: dict[str, Any]) -> dict[str, Any]:
-        if not settings.jev_enabled or not settings.jev_api_key:
+        if settings.local_models_only or not settings.jev_enabled or not settings.jev_api_key:
             return {"provider": "deterministic", "model": None, "decisions": self._fallback(state, questions)}
         payload = {"state": state, "model": settings.jev_model, "questions": questions}
         headers = {"Authorization": f"Bearer {settings.jev_api_key}"}

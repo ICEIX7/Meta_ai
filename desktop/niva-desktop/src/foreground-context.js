@@ -5,6 +5,7 @@ function sanitizeForegroundContext(raw) {
   const appName = String(raw.appName || "").slice(0, 100);
   const windowTitle = String(raw.windowTitle || "").replace(/[\r\n]/g, " ").slice(0, 240);
   const observedAt = raw.observedAt || new Date().toISOString();
+  if (raw.privateWindow || /1password|bitwarden|keychain|authenticator/i.test(appName)) return { available: true, appName, observedAt, redacted: true };
   const sensitive = /password|sign.?in|log.?in|banking|checkout|รหัสผ่าน|เข้าสู่ระบบ|ชำระเงิน/i;
   if (sensitive.test(windowTitle)) return { available: true, appName, observedAt, redacted: true };
   let activeBrowserTab;
@@ -17,7 +18,8 @@ function sanitizeForegroundContext(raw) {
       }
     } catch { /* Invalid/internal URLs are not exposed. */ }
   }
-  return { available: true, appName, windowTitle, observedAt, ...(activeBrowserTab ? { activeBrowserTab } : {}) };
+  const windowId=Number(raw.windowId);
+  return { available: true, appName, windowTitle, observedAt, ...(Number.isInteger(windowId)&&windowId>0?{windowId}:{}), ...(activeBrowserTab ? { activeBrowserTab } : {}) };
 }
 
 module.exports = { BROWSERS, sanitizeForegroundContext };

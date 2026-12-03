@@ -40,6 +40,15 @@ def test_detects_compiled_language_manifests(tmp_path):
         assert detected[0]["language"] == language
 
 
+def test_adapter_discovery_prunes_dependencies_and_bounds_depth(tmp_path):
+    for relative in ["node_modules/vendor", ".venv/lib", "one/two/three/four", "real"]:
+        root = tmp_path / relative
+        root.mkdir(parents=True)
+        (root / "package.json").write_text('{"scripts":{"test":"test"}}')
+    (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+    assert [item["root"] for item in ProjectAdapterService(tmp_path).detect()] == ["real"]
+
+
 @pytest.mark.asyncio
 async def test_sandbox_rejects_shells_and_paths_outside_workspace(tmp_path):
     sandbox = ProjectSandbox(tmp_path)

@@ -23,12 +23,73 @@ class EditorContextService:
     """Explicitly shared buffers stay in memory and expire; dirty-file guards persist until save."""
     def __init__(self, token_path="data/editor-token"):
         self.token_path = Path(token_path)
+        self.workspace_path = self.token_path.with_name("editor-workspaces.json")
         self.snapshot = None
         self.dirty_paths = set()
         self.versions = {}
         self.session_id = ""
         self.lock = threading.RLock()
         self.last_seen = 0.0
+        self.work_activity = None
+        self.work_seen = 0.0
+        self.observed_workspace = None
+        self.observed_folder = None
+        self.workspace_seen = 0.0
+        self._load_workspace()
+
+    def _load_workspace(self):
+        try:
+            value = json.loads(self.workspace_path.read_text())
+            folder = Path(str(value.get("folder") or "")).expanduser().resolve()
+            workspace = Path(str(value.get("workspace") or "")).expanduser().resolve()
+            if folder.is_dir() and workspace.is_dir() and (folder == workspace or workspace in folder.parents):
+                self.observed_workspace = str(workspace)
+                self.observed_folder = str(folder)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _persist_workspace(self):
+        self.workspace_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.workspace_path.with_suffix(".tmp")
+        descriptor = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump({"workspace": self.observed_workspace, "folder": self.observed_folder}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, self.workspace_path)
+
+    @synchronized
+    def observe_workspace(self, workspace):
+        from app.runtime.project_discovery import project_root
+        root = project_root(workspace)
+        if not root:
+            raise ValueError("No safe local project root was found")
+        self.observed_workspace = root
+        self.observed_folder = str(Path(workspace).expanduser().resolve())
+        self.workspace_seen = time.monotonic()
+        self._persist_workspace()
+        return self.workspace_metadata()
+
+    @synchronized
+    def workspace_metadata(self):
+        if not self.observed_workspace:
+            return {"available": False}
+        connected = bool(self.workspace_seen and time.monotonic() - self.workspace_seen <= 12)
+        return {"available": True, "workspace": self.observed_workspace, "folder": self.observed_folder,
+                "connected": connected, "stale": not connected,
+                "source": "paired_editor_workspace_metadata" if connected else "persisted_editor_workspace"}
+
+    @synchronized
+    def publish_work_activity(self, activity):
+        self.work_activity = activity
+        self.work_seen = time.monotonic()
+        return {"available": activity is not None}
+
+    @synchronized
+    def current_work_activity(self):
+        if self.work_activity is None or time.monotonic() - self.work_seen > 30:
+            return {"available": False}
+        return {"available": True, "source": "owner_enabled_vscode_work_coach", **self.work_activity}
 
     @synchronized
     def start_session(self):

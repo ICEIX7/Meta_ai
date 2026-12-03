@@ -25,6 +25,10 @@ from app.tools.screen import screen_tool
 from app.tools.knowledge import knowledge_tool
 from app.tools.project import project_tool
 from app.tools.project_agent import project_agent_tool
+from app.tools.canva import canva_tool
+
+tool_registry.register(canva_tool, ToolMetadata(name="canva", capability="canva_design",
+    description=canva_tool.description, input_schema=canva_tool.schema))
 
 tool_registry.register(
     browser_tool,

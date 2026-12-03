@@ -53,6 +53,7 @@ class RuntimeProfileSelectRequest(BaseModel):
 class ProjectWorkspaceSelectRequest(BaseModel):
     path: str
     approved: bool = False
+    context_task_id: str = Field(default="", max_length=100)
 
 
 class RuntimeModelHealthResponse(BaseModel):

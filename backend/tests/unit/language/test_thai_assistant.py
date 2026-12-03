@@ -57,3 +57,27 @@ async def test_thai_assistant_skips_non_thai_input(monkeypatch):
 
     assert result.provider == "disabled"
     assert result.normalized == "open VS Code 7"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('payload', [
+    '{"normalized":"ทดสอบ","confidence":"high"}',
+    '{"normalized":"ทดสอบ","confidence":NaN}',
+    '{"normalized":"ทดสอบ","confidence":0.9,"ambiguous":"false"}',
+    '{"normalized":"ทดสอบ","confidence":0.9,"alternatives":"other"}',
+])
+async def test_malformed_understanding_never_crashes_or_rewrites(monkeypatch, payload):
+    monkeypatch.setattr(settings, 'thai_assistant_enabled', True)
+    monkeypatch.setattr(thai_module, 'get_llm_provider_by_name', lambda _: FakeProvider(payload))
+    result = await ThaiLanguageAssistant().understand('ทดสอบ')
+    assert result.normalized == 'ทดสอบ'
+    assert not result.can_replace
+    assert result.alternatives == []
+
+
+@pytest.mark.parametrize('original,changed', [
+    ('อย่าลบไฟล์', 'ลบไฟล์'), ('ลดเสียงสิบเปอร์เซ็นต์', 'ลดเสียงยี่สิบเปอร์เซ็นต์'),
+    ('เปิดเพลงลอสตา', 'เปิดเพลงลอสสตาร์'),
+])
+def test_thai_negation_and_spoken_numbers_cannot_be_rewritten(original, changed):
+    assert not ThaiLanguageAssistant._preserves_critical_tokens(original, changed)

@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "command": "/opt/homebrew/bin/whisper-cli",
+  "model": "/Users/kritsanapol/Desktop/all work/ai-os/backend/models/ggml-large-v3-turbo-q5_0.bin",
+  "vad_model": "/Users/kritsanapol/Desktop/all work/ai-os/backend/models/ggml-silero-v6.2.0.bin"
+}

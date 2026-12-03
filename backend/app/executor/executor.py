@@ -42,6 +42,7 @@ class Executor:
     async def execute(
         self,
         plan: Plan,
+        progress_callback=None,
     ) -> list[ExecutorResult]:
         results: list[ExecutorResult] = []
         groups = self.scheduler.group(plan)
@@ -109,6 +110,12 @@ class Executor:
                             if attempt == retries:
                                 raise last_error
                     results.append(result)
+                    if (result.status.value != "success" or result.error
+                            or result.verification.get("passed") is False
+                            or isinstance(result.output, dict) and result.output.get("ok") is False):
+                        task.status = TaskStatus.FAILED
+                        self.events.publish("task.failed", {"task_id": task.id, "action": action.type})
+                        return
                     if result.status.value == "success":
                         key = action.output or action.type
                         self.context.set(
@@ -130,14 +137,20 @@ class Executor:
                         "title": task.title,
                     },
                 )
+                if progress_callback is not None:
+                    progress_callback(plan, results)
             except BaseException:
                 task.status = TaskStatus.FAILED
+                if progress_callback is not None:
+                    progress_callback(plan, results)
                 raise
 
         for group in groups:
             running = [asyncio.create_task(run_task(task)) for task in group]
             try:
                 await asyncio.gather(*running)
+                if any(task.status == TaskStatus.FAILED for task in group):
+                    return results
             except BaseException:
                 for task in running:
                     task.cancel()

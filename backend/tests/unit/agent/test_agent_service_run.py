@@ -183,12 +183,10 @@ async def test_agent_guidance_is_system_context_and_memory_stays_clean(monkeypat
     )
 
     second_messages = captured_messages[1]
-    history_message = next(
-        message
-        for message in second_messages
-        if message["role"] == "system" and "User: แซวเราได้ไหม" in message["content"]
-    )
-    assert "Banter gently" not in history_message["content"]
+    assert {"role": "user", "content": "แซวเราได้ไหม"} in second_messages[:-1]
+    assert {"role": "assistant", "content": "ได้เลยค่ะ"} in second_messages[:-1]
+    assert not any(message["role"] == "system" and "User: แซวเราได้ไหม" in message["content"] for message in second_messages)
+    assert not any("Banter gently" in message["content"] for message in second_messages)
     assert second_messages[-1] == {"role": "user", "content": "เอาสิ"}
 
     memory_service.clear()

@@ -26,14 +26,30 @@ const { EffectReceipts } = require("./effect-receipts");
 function claimDesktopEffect(value) {
   return new EffectReceipts(path.join(app.getPath("userData"), "effect-receipts")).claim(value);
 }
-const { parseInstagramNotifications } = require("./social-notifications");
+const { parseSocialNotifications } = require("./social-notifications");
 const { assessTemperature, parseMacmonTemperature, parsePowermetricsTemperature } = require("./system-temperature");
 const { composeWeatherSpeech } = require("./weather-speech");
+const { naturalizeSpeechText } = require("./natural-speech");
 const { cloudMotionFromWind } = require("./weather-motion");
 const { startYouTubePlayback } = require("./youtube-autoplay");
+const { verifyApplicationState, verifyVolumeState } = require("./application-postcondition");
 const { activateChromeTabScript } = require("./chrome-tab-script");
 const { BROWSERS, sanitizeForegroundContext } = require("./foreground-context");
+const { collectContextInventory } = require("./context-inventory");
+const { contextPermissionSnapshot, contextSettingsLink } = require("./context-permissions");
+const { RoutineMemory } = require("./routine-memory");
+const { composeAssistantSnapshot, briefingText } = require("./assistant-snapshot");
+const { NivaPresence } = require("./niva-presence");
+const { parseAppNames, closeAllUserApps } = require("./close-all-apps");
+const { runYouTubeMedia } = require("./youtube-media");
+const { configureLaunchAgent } = require("./login-startup");
+const mediaConversationTargets = new Map();
+const { VoiceMediaDuck } = require("./voice-media-duck");
+const { browserActionPolicy } = require("./browser-action-policy");
+const { ownedBrowserTarget } = require("./browser-owned-target");
+const voiceMediaDuck = new VoiceMediaDuck(runAppleScript);
 let contextAwarenessEnabled = false;
+let contextSetupComplete = false;
 let contextAwarenessEpoch = 0;
 let lastOwnerContext = null;
 
@@ -41,20 +57,51 @@ let lastOwnerContext = null;
 app.commandLine.appendSwitch("enable-experimental-web-platform-features");
 
 const dashboardUrl = process.env.NIVA_DASHBOARD_URL || "";
-const BACKEND_PROTOCOL_VERSION = "2026-10-07-longdo-traffic-v10";
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+const BACKEND_PROTOCOL_VERSION = "2026-11-02-reliability-runtime-v85";
+const primaryLocalModel = String(process.env.NIVA_PRIMARY_LOCAL_MODEL || 'qwen3:8b').trim();
+const {readCloudTextProfile,cloudTextEnvironment}=require('./cloud-text-profile');
+const cloudProfilePath=path.join(app.getPath('userData'),'cloud-text.json');
 let backendUrl = process.env.NIVA_BACKEND_URL || "http://127.0.0.1:8000";
 const projectRoot = path.resolve(__dirname, "../../..");
-const backendDirectory = path.join(projectRoot, "backend");
+const { resolveBackendDirectory, uvExecutable } = require("./packaged-runtime");
+const backendDirectory = resolveBackendDirectory({
+  resources: process.resourcesPath,
+  userData: app.getPath("userData"),
+  projectRoot,
+  isPackaged: app.isPackaged,
+  hasSingleInstanceLock,
+});
+const { backendHeaders, isBackendTarget, compatibleBackendBuild } = require("./backend-connection");
+const apiTokenPath = path.join(backendDirectory, "data", "api-token");
+function fetch(url, options = {}) {
+  if (!isBackendTarget(String(url), backendUrl)) return globalThis.fetch(url, options);
+  return globalThis.fetch(url, { ...options, redirect: "error",
+    headers: backendHeaders(String(url), backendUrl, apiTokenPath, options.headers) });
+}
 const dashboardCandidates = [
   path.join(process.resourcesPath, "frontend", "out", "index.html"),
   path.join(projectRoot, "frontend", "out", "index.html"),
 ];
 let backendProcess = null;
+let backendStartupError = "";
+let backendEnsurePromise = null;
+let backendWatchdogTimer = null;
+let backendHealthFailures = 0;
+let watchdogTicks = 0;
+const componentHealth = {
+  backend: { ok: false, failures: 0 },
+  model: { ok: null, failures: 0 },
+  browser: { ok: null, failures: 0 },
+};
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+let shouldStartHidden = process.argv.includes("--background");
 let backgroundBlockerId = null;
 let backgroundAssistantEnabled = true;
+let openAtLoginEnabled = true;
+let loginStartupWarning = '';
 let doNotDisturbEnabled = false;
 let speechOutputMuted = false;
 let batteryTimer = null;
@@ -69,8 +116,6 @@ let batteryAlertLevel = null;
 let lastBatteryPromptLevel = null;
 let previousBatteryState = null;
 let fullChargeNagSuppressed = false;
-let lastFullChargeNagAt = 0;
-let fullChargeNagCount = 0;
 let presenceLastSeenAt = 0;
 let presenceAbsentSince = 0;
 let presenceObservedAt = 0;
@@ -79,10 +124,11 @@ let presenceDepartureAnnounced = false;
 let lastPresenceLine = "";
 
 const BATTERY_POLL_MS = 60_000;
-const SOCIAL_NOTIFICATION_POLL_MS = 5_000;
+const SOCIAL_NOTIFICATION_POLL_MS = 15_000;
 const ENVIRONMENTAL_ALERT_POLL_MS = 30 * 60_000;
 const ENVIRONMENTAL_HAZARD_POLL_MS = 2 * 60_000;
-const REMINDER_POLL_MS = 10_000;
+const REMINDER_POLL_MS = 2_000;
+const DESKTOP_CONTEXT_POLL_MS = 45_000;
 const PRESENCE_ABSENCE_MS = 8_000;
 const PRESENCE_GREETING_COOLDOWN_MS = 30_000;
 let lastPresenceGreetingAt = 0;
@@ -104,6 +150,8 @@ let activityState = {
   lastBreakAlertAt: 0,
   lastGithubAlertAt: 0,
 };
+const routineMemory = new RoutineMemory(path.join(app.getPath("userData"), "niva-observed-routines.json"));
+const nivaPresence = new NivaPresence();
 const seenSocialNotifications = new Set();
 const seenEnvironmentalAlerts = new Set();
 let environmentalState = {
@@ -125,6 +173,17 @@ function readProjectEnv(name) {
   } catch {
     return "";
   }
+}
+
+function readFishEnv(name) {
+  let source=path.join(projectRoot,'backend','.env');
+  try{source=JSON.parse(fs.readFileSync(path.join(__dirname,'../source-env.json'),'utf8')).path;}catch{}
+  if(typeof source==='string'&&path.isAbsolute(source)&&fs.existsSync(source)){
+    const content=fs.readFileSync(source,'utf8');
+    const line=content.split(/\r?\n/).find(item=>item.trim().startsWith(`${name}=`));
+    return line?line.slice(line.indexOf('=')+1).trim().replace(/^['"]|['"]$/g,''):'';
+  }
+  return readProjectEnv(name);
 }
 
 function voiceLogPath() {
@@ -284,13 +343,12 @@ async function runChromeJavaScript(source, browserApp = "Google Chrome") {
 async function runMusicTabJavaScript(source) {
   if (!musicBrowserSession) return "__NIVA_NO_YOUTUBE_TAB__";
   const { windowId, tabId } = musicBrowserSession;
-  const activateTab = activateChromeTabScript("musicWindow", "musicTab");
-  const script = `tell application "Google Chrome"\nset musicWindow to first window whose id is ${Number(windowId)}\nset musicTab to first tab of musicWindow whose id is ${Number(tabId)}\n${activateTab}\nset index of musicWindow to 1\nactivate\nset resultText to execute musicTab javascript ${JSON.stringify(source)}\nreturn resultText\nend tell`;
+  const script = `tell application "Google Chrome"\nset musicWindow to first window whose id is ${Number(windowId)}\nset musicTab to first tab of musicWindow whose id is ${Number(tabId)}\nset resultText to execute musicTab javascript ${JSON.stringify(source)}\nreturn resultText\nend tell`;
   try {
     return await runAppleScript(script);
   } catch (error) {
     const message = String(error?.message || error);
-    if (/can't get|invalid index|no open window|no longer available|-1728|-2700/i.test(message)) {
+    if (/can't get|invalid index|no open window|no longer available|-1728/i.test(message)) {
       musicBrowserSession = null;
       return "__NIVA_NO_YOUTUBE_TAB__";
     }
@@ -321,13 +379,6 @@ end tell`;
     }
     throw error;
   }
-}
-
-async function triggerYouTubePlayFallback() {
-  const focused = await focusMusicTab();
-  if (focused === "__NIVA_NO_YOUTUBE_TAB__") return false;
-  await runAppleScript(`tell application "System Events" to key code 49`).catch(() => "");
-  return true;
 }
 
 async function adjustYouTubeVolumeWithKeyboard(input) {
@@ -362,7 +413,10 @@ end tell`;
   return { ok: true, message, fallback: "youtube-keyboard" };
 }
 
+const volumeUndo = new (require("./volume-undo").VolumeUndo)();
+
 async function adjustSystemVolume(input) {
+  const before = Number(await runAppleScript("return output volume of (get volume settings)"));
   const hasAbsolute = input.volume != null || input.level != null;
   const requested = Number(input.volume ?? input.level ?? 0);
   const delta = Number(input.delta ?? 0);
@@ -370,8 +424,12 @@ async function adjustSystemVolume(input) {
     ? `set targetVolume to ${Math.max(0, Math.min(100, requested))}\nset volume output volume targetVolume\nreturn targetVolume`
     : `set currentVolume to output volume of (get volume settings)\nset targetVolume to currentVolume + ${Math.max(-100, Math.min(100, delta))}\nif targetVolume < 0 then set targetVolume to 0\nif targetVolume > 100 then set targetVolume to 100\nset volume output volume targetVolume\nreturn targetVolume`;
   const raw = await runAppleScript(script);
-  const volume = Math.max(0, Math.min(100, Number(raw) || 0));
-  return { ok: true, volume, fallback: "system", message: `ปรับเสียงเครื่องเป็น ${volume} เปอร์เซ็นต์` };
+  const target = Number(raw);
+  const volume = Number(await runAppleScript("return output volume of (get volume settings)"));
+  const verification = verifyVolumeState(target, volume);
+  if (verification.passed) volumeUndo.record(input.mediaContextKey, before, volume);
+  return { ok: verification.passed, volume, verification, fallback: "system",
+    message: verification.passed ? `ปรับเสียงเครื่องเป็น ${volume} เปอร์เซ็นต์` : "ส่งคำสั่งปรับเสียงแล้ว แต่ยังยืนยันระดับเสียงไม่ได้ค่ะ" };
 }
 
 async function openInChrome(url, { musicRequest = false } = {}) {
@@ -418,15 +476,15 @@ async function executeBrowserAction(payload) {
         execute: runMusicTabJavaScript,
         input,
         searchResults: isYouTubeSearch,
-        fallback: triggerYouTubePlayFallback,
       });
     }
     const verified = Number.isFinite(opened.windowId) && Number.isFinite(opened.tabId);
     const run = browserRunContext.getStore();
     if (verified && run) {
-      const target = await browserTarget("Google Chrome");
-      if (target.windowId !== opened.windowId || target.tabId !== opened.tabId) throw new Error("Opened browser target changed; inspect the intended tab before continuing");
-      run.ownedTarget = target;
+      // The user is free to focus another tab while YouTube loads. Ownership is
+      // the exact tab NIVA created/reused, not whichever tab happens to be
+      // frontmost after the asynchronous playback verification finishes.
+      run.ownedTarget = ownedBrowserTarget("Google Chrome", opened, url);
     }
     const playbackVerified = !input.musicRequest || (!isYouTubeWatch && !isYouTubeSearch) || Boolean(playback?.ok);
     return {
@@ -436,7 +494,18 @@ async function executeBrowserAction(payload) {
       windowId: opened.windowId,
       tabId: opened.tabId,
       reused: opened.reused,
+      navigationVerified: verified,
+      url,
+      musicRequest: Boolean(input.musicRequest),
+      playbackStage: playback?.stage,
       playbackStarted: Boolean(playback?.ok),
+      playing: Boolean(playback?.ok && playback?.stage === "playing"),
+      audible: playback?.ok ? playback?.audible !== false : undefined,
+      selectedTitle: playback?.ok ? playback.selectedTitle : undefined,
+      playbackVideoId: playback?.ok ? playback.videoId : undefined,
+      selectedViews: playback?.ok ? playback.selectedViews ?? input.views : undefined,
+      selection: playback?.ok ? playback.selection ?? input.selection : undefined,
+      selectionScope: 'observed_or_returned_relevant_candidates_not_all_youtube',
       message: playback?.ok
         ? `เปิดและเริ่มเล่น${playback.selectedTitle ? ` ${playback.selectedTitle}` : "เพลง"}แล้ว`
         : playback?.message || `เปิด ${url}`,
@@ -446,9 +515,7 @@ async function executeBrowserAction(payload) {
     return { ok: false, cancelled: true, action, message: "ผู้ใช้ยกเลิกคำสั่งบนเบราว์เซอร์" };
   }
 
-  if (action === "browser.press") {
-    throw new Error("Global keystrokes are disabled; use a targeted browser control");
-  }
+  if (action === "browser.press") throw new Error("Global keystrokes are disabled; use a targeted browser control");
 
   const data = JSON.stringify(input).replace(/</g, "\\u003c");
   const source = `(() => {
@@ -495,6 +562,11 @@ async function executeBrowserAction(payload) {
         title: document.title,
         url: location.href,
         description: document.querySelector('meta[name="description"]')?.content || '',
+        mediaTitle: String(navigator.mediaSession?.metadata?.title || (
+          /(^|\\.)netflix\\.com$/i.test(location.hostname) && location.pathname.startsWith('/watch/')
+            ? document.querySelector('[data-uia="video-title"], .video-title h4, .ellipsize-text h4')?.textContent || ''
+            : ''
+        )).trim().slice(0, 300),
         selectedText: '',
         pageText,
         headings,
@@ -506,6 +578,31 @@ async function executeBrowserAction(payload) {
       const amount = Math.max(100, Math.min(Number(input.amount) || 700, 3000));
       window.scrollBy({ top: input.direction === 'up' ? -amount : amount, behavior: 'smooth' });
       return JSON.stringify({ ok: true, message: 'Scrolled ' + (input.direction || 'down') });
+    }
+    if (${JSON.stringify(action)} === 'browser.presentation_step') {
+      const direction = input.direction === 'previous' ? 'previous' : 'next';
+      const labels = direction === 'previous'
+        ? ['previous', 'previous slide', 'back', 'ก่อนหน้า', 'สไลด์ก่อนหน้า']
+        : ['next', 'next slide', 'ถัดไป', 'สไลด์ถัดไป'];
+      const controls = [...document.querySelectorAll('button, [role="button"], [aria-label], [title]')].filter((item) => {
+        const style = getComputedStyle(item);
+        const rect = item.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+      });
+      const control = controls.find((item) => {
+        const label = norm(item.getAttribute('aria-label') || item.getAttribute('title') || item.textContent);
+        return labels.some((candidate) => label === candidate || label.includes(candidate));
+      });
+      if (control) {
+        control.click();
+        return JSON.stringify({ ok: true, verified: true, direction, method: 'control', message: direction === 'next' ? 'ไปสไลด์ถัดไปแล้ว' : 'กลับไปสไลด์ก่อนหน้าแล้ว' });
+      }
+      const key = direction === 'next' ? 'ArrowRight' : 'ArrowLeft';
+      const target = document.activeElement || document.body;
+      const options = { key, code: key, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent('keydown', options));
+      target.dispatchEvent(new KeyboardEvent('keyup', options));
+      return JSON.stringify({ ok: true, verified: false, direction, method: 'targeted-key-event', message: 'ส่งคำสั่งเปลี่ยนสไลด์ไปยังแท็บเป้าหมายแล้ว' });
     }
     if (${JSON.stringify(action)} === 'browser.go_back') { history.back(); return JSON.stringify({ ok: true, message: 'Went back' }); }
     if (${JSON.stringify(action)} === 'browser.go_forward') { history.forward(); return JSON.stringify({ ok: true, message: 'Went forward' }); }
@@ -570,21 +667,24 @@ async function executeBrowserAction(payload) {
   }
 
   const mediaAction = action.startsWith("browser.media_");
+  const mediaContextKey = typeof input.mediaContextKey === "string" && input.mediaContextKey.length <= 100 ? input.mediaContextKey : "";
+  let mediaMemory = null;
+  if (mediaAction && mediaContextKey) {
+    if (!mediaConversationTargets.has(mediaContextKey)) {
+      if (mediaConversationTargets.size >= 100) mediaConversationTargets.delete(mediaConversationTargets.keys().next().value);
+      mediaConversationTargets.set(mediaContextKey, {});
+    }
+    mediaMemory = mediaConversationTargets.get(mediaContextKey);
+  }
   let raw;
   try {
-    raw = mediaAction ? await runMusicTabJavaScript(source) : await runChromeJavaScript(source, action === "browser.inspect_context" ? input.browserApp || "Google Chrome" : "Google Chrome");
+    raw = mediaAction ? await runYouTubeMedia(source, runAppleScript, action, mediaMemory) : await runChromeJavaScript(source, action === "browser.inspect_context" ? input.browserApp || "Google Chrome" : "Google Chrome");
   } catch (error) {
     const message = String(error?.message || error);
-    if (action === "browser.media_volume" && /JavaScript from Apple Events|Apple Events/i.test(message)) {
-      try {
-        return { action, ...(await adjustYouTubeVolumeWithKeyboard(input)) };
-      } catch (fallbackError) {
-        const fallbackMessage = String(fallbackError?.message || fallbackError);
-        if (/assistive access|not allowed to send keystrokes|System Events/i.test(fallbackMessage)) {
-          return { ok: false, action, message: "ยังควบคุมเสียง YouTube ไม่ได้ค่ะ กรุณาอนุญาต Accessibility ให้ NIVA ใน System Settings > Privacy & Security > Accessibility" };
-        }
-        return { ok: false, action, message: "ยังปรับเสียง YouTube ไม่สำเร็จค่ะ กรุณาเปิดแท็บเพลงแล้วลองใหม่อีกครั้ง" };
-      }
+    if (mediaAction) {
+      return {ok: false, action, message: /target changed|Browser stopped|Private window excluded|can't get|invalid index/i.test(message)
+        ? "แท็บเพลงเปลี่ยนไปหรือเข้าถึงไม่ได้ระหว่างทำงานค่ะ จึงยังยืนยันผลไม่ได้ ลองสั่งใหม่อีกครั้ง"
+        : "ยังเข้าถึงตัวเล่น YouTube เพื่อตรวจผลไม่ได้ค่ะ ตรวจสิทธิ์ Automation และ Allow JavaScript from Apple Events ของเบราว์เซอร์ก่อน ยังไม่ยืนยันว่าเปลี่ยนการเล่นเพลงแล้ว"};
     }
     if (/has no open window|can't get window|ไม่พบ.*window/i.test(message)) {
       return { ok: false, action, message: "ยังไม่มีหน้าต่าง Chrome หรือแท็บ YouTube ที่ควบคุมได้ค่ะ เปิดเพลงก่อนแล้วลองใหม่อีกครั้ง" };
@@ -600,7 +700,7 @@ async function executeBrowserAction(payload) {
   try {
     return { action, ...JSON.parse(raw) };
   } catch {
-    return { ok: true, action, message: raw || "Browser action completed" };
+    return { ok: false, action, message: "เครื่องมือส่งผลที่ตรวจสอบไม่ได้ค่ะ ยังไม่ยืนยันว่าคำสั่งสำเร็จ" };
   }
 }
 
@@ -608,6 +708,38 @@ async function executeDesktopAction(payload) {
   const action = String(payload?.type || "");
   const input = payload?.input && typeof payload.input === "object" ? payload.input : {};
   const appName = String(input.app || "").trim();
+  if (action === "desktop.close_all_apps") {
+    const raw = await runAppleScript('tell application "System Events" to get name of every application process whose background only is false');
+    const targets = parseAppNames(raw);
+    if (!targets.length) {
+      return { ok: true, action, message: "ไม่มีแอปผู้ใช้อื่นที่ต้องปิดค่ะ", verification: { passed: true, action, evidence_level: "action_postcondition", remaining: [] } };
+    }
+    const options = {
+      type: "warning",
+      title: "ปิดแอปผู้ใช้ทั้งหมด?",
+      message: `จะขอปิด ${targets.length} แอปแบบสุภาพ`,
+      detail: `${targets.join(", ")}\n\nแอปที่มีงานยังไม่บันทึกอาจแสดงหน้าต่างถามบันทึก นีว่าจะไม่บังคับปิด และจะเว้น NIVA, Finder กับโปรเซสระบบไว้`,
+      buttons: ["ยกเลิก", "ปิดแอปเหล่านี้"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const confirmation = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showMessageBox(mainWindow, options)
+      : await dialog.showMessageBox(options);
+    if (confirmation.response !== 1) return { ok: false, cancelled: true, action, message: "ผู้ใช้ยกเลิกการปิดแอปทั้งหมด" };
+    if (browserRunContext.getStore()?.cancelled) throw new Error("Desktop run cancelled while awaiting approval");
+    const result = await closeAllUserApps(runAppleScript);
+    const verification = { passed: result.passed, action, evidence_level: "action_postcondition", remaining: result.remaining };
+    return {
+      ok: result.passed,
+      action,
+      verification,
+      message: result.passed
+        ? `ปิดแอปผู้ใช้ ${result.requested.length} แอปและตรวจแล้วค่ะ`
+        : `ส่งคำสั่งปิดแล้ว แต่ยังเหลือ ${result.remaining.join(", ") || result.failed.join(", ")} ซึ่งอาจกำลังรอให้บันทึกงานค่ะ`,
+    };
+  }
   if (!appName || !["desktop.inspect_app", "desktop.open_app", "desktop.close_app"].includes(action)) {
     throw new Error("Unsupported desktop application action");
   }
@@ -643,7 +775,12 @@ async function executeDesktopAction(payload) {
   } else {
     await runAppleScript(`tell application ${JSON.stringify(appName)} to quit`);
   }
-  return { ok: true, action, app: appName, message: `${verb} ${appName} แล้ว` };
+  const verification = await verifyApplicationState(appName, action === "desktop.open_app", async script => {
+    if (browserRunContext.getStore()?.cancelled) throw new Error("Desktop run cancelled before verification");
+    return runAppleScript(script);
+  });
+  return { ok: verification.passed, action, app: appName, verification,
+    message: verification.passed ? `${verb} ${appName} แล้ว` : `ส่งคำสั่ง${verb} ${appName} แล้ว แต่ยังยืนยันสถานะไม่ได้ค่ะ` };
 }
 
 const officialApplicationDownloads = {
@@ -739,7 +876,51 @@ function routineStatus() {
   if (activityState.appName && activityState.startedAt) {
     totals[activityState.appName] = (totals[activityState.appName] || 0) + now - activityState.startedAt;
   }
-  return { dateKey: activityState.dateKey, currentApp: activityState.appName, currentSince: activityState.startedAt, totals };
+  return { dateKey: activityState.dateKey, currentApp: activityState.appName, currentSince: activityState.startedAt, totals, memory: routineMemory.summary(now) };
+}
+
+async function completeRoutineStatus() {
+  const local = routineStatus();
+  try {
+    const response = await fetch(`${backendUrl.replace(/\/$/, "")}/os/activity/routine`, { signal: AbortSignal.timeout(2500) });
+    if (response.ok) return { ...local, interactionRoutine: (await response.json()).observed_routine };
+  } catch { /* App observations remain available while the backend restarts. */ }
+  return local;
+}
+
+async function assistantSnapshot() {
+  const [routine, desktop] = await Promise.all([
+    completeRoutineStatus(),
+    readDesktopContext().catch(() => ({ available: false })),
+  ]);
+  let modelRoles = null;
+  try {
+    const response = await fetch(`${backendUrl.replace(/\/$/, "")}/runtime/model-roles`, { signal: AbortSignal.timeout(2500) });
+    if (response.ok) modelRoles = await response.json();
+  } catch { /* Model readiness stays unknown rather than guessed. */ }
+  return composeAssistantSnapshot({
+    routine,
+    reminders: readReminders(),
+    plans: readDailyPlans(),
+    desktop,
+    modelRoles,
+    presence: presenceSnapshot(),
+    privacy: {
+      contextAwareness: contextAwarenessEnabled,
+      speechMuted: speechOutputMuted,
+      cloudTextConfigured: Boolean(readProjectEnv("GEMINI_API_KEY") || readProjectEnv("TYPHOON_API_KEY") || readProjectEnv("GROQ_API_KEY")),
+    },
+  });
+}
+
+function presenceSnapshot() {
+  return nivaPresence.snapshot({
+    backgroundEnabled: backgroundAssistantEnabled,
+    contextAwareness: contextAwarenessEnabled,
+    speechMuted: speechOutputMuted,
+    doNotDisturb: doNotDisturbEnabled,
+    assistantBusy: nativeSpeechActivityCount > 0,
+  });
 }
 
 function readBiometricProfiles() {
@@ -796,14 +977,17 @@ function enrollBiometric(payload) {
 function loadDesktopPreferences() {
   try {
     const value = JSON.parse(fs.readFileSync(preferencesPath(), "utf8"));
-    doNotDisturbEnabled = Boolean(value.doNotDisturb);
+    doNotDisturbEnabled = false;
     speechOutputMuted = Boolean(value.speechOutputMuted);
+    openAtLoginEnabled = value.openAtLoginEnabled !== false;
     environmentalState.enabled = value.environmentalAlertsEnabled !== false;
     environmentalState.location = sanitizeLocation(value.environmentalLocation) || environmentalState.location;
     environmentalState.locationLabel = String(value.environmentalLocationLabel || environmentalState.locationLabel).slice(0, 160);
     environmentalState.rainAlertActive = Boolean(value.environmentalRainAlertActive);
     environmentalState.lastForecastAnnouncedAt = Number(value.environmentalLastForecastAnnouncedAt || 0);
     socialNotificationsEnabled = value.socialNotificationsEnabled !== false;
+    contextAwarenessEnabled = value.contextAwarenessEnabled === true;
+    contextSetupComplete = value.contextSetupComplete === true;
   } catch {
     doNotDisturbEnabled = false;
   }
@@ -814,12 +998,15 @@ function saveDesktopPreferences() {
   fs.writeFileSync(preferencesPath(), JSON.stringify({
     doNotDisturb: doNotDisturbEnabled,
     speechOutputMuted,
+    openAtLoginEnabled,
     environmentalAlertsEnabled: environmentalState.enabled,
     environmentalLocation: environmentalState.location,
     environmentalLocationLabel: environmentalState.locationLabel,
     environmentalRainAlertActive: environmentalState.rainAlertActive,
     environmentalLastForecastAnnouncedAt: environmentalState.lastForecastAnnouncedAt,
     socialNotificationsEnabled,
+    contextAwarenessEnabled,
+    contextSetupComplete,
   }, null, 2));
 }
 
@@ -837,18 +1024,20 @@ function sanitizeLocation(value) {
 }
 
 function setDoNotDisturb(enabled) {
-  doNotDisturbEnabled = Boolean(enabled);
+  doNotDisturbEnabled = false;
   saveDesktopPreferences();
   updateTrayMenu();
   emitToRenderer("niva:dnd-changed", doNotDisturbEnabled);
   return { enabled: doNotDisturbEnabled };
 }
 
-function readReminders() {
+function readReminders(strict=false) {
   try {
     const parsed = JSON.parse(fs.readFileSync(remindersPath(), "utf8"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
+    if(!Array.isArray(parsed))throw Error('Invalid reminder store');
+    return parsed;
+  } catch(error) {
+    if(strict&&error.code!=='ENOENT')throw Error('ยังอ่านรายการแจ้งเตือนในเครื่องไม่ได้ค่ะ');
     return [];
   }
 }
@@ -856,7 +1045,9 @@ function readReminders() {
 function writeReminders(reminders) {
   const target = remindersPath();
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, JSON.stringify(reminders, null, 2));
+  const temporary = `${target}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(reminders, null, 2), { mode: 0o600 });
+  fs.renameSync(temporary, target);
 }
 
 function emitToRenderer(channel, payload) {
@@ -877,46 +1068,6 @@ function endSpeechActivity(message = "") {
   if (nativeSpeechActivityCount === 0) emitToRenderer("niva:speech-state", { speaking: false, text: String(message || "") });
 }
 
-function splitSpeechByLanguage(message) {
-  const tokens = String(message).match(/[\u0E00-\u0E7F]+|[A-Za-z][A-Za-z0-9'._+-]*(?:\s+[A-Za-z][A-Za-z0-9'._+-]*)*|\d+(?:[.,:]\d+)*|[^A-Za-z\d\u0E00-\u0E7F]+/g) || [];
-  const segments = [];
-  for (const token of tokens) {
-    const hasThai = /[\u0E00-\u0E7F]/.test(token);
-    const hasEnglish = /[A-Za-z]/.test(token);
-    const previous = segments[segments.length - 1];
-    const language = hasThai ? "th" : hasEnglish ? "en" : previous?.language || "th";
-    if (previous?.language === language) previous.text += token;
-    else segments.push({ language, text: token });
-  }
-  return segments
-    .filter((segment) => segment.text.trim())
-    .map((segment) => ({ ...segment, text: segment.text.replace(/\s+/g, " ").trim() }));
-}
-
-const THAI_MONTH_SPEECH = {
-  "ม.ค.": "มกราคม", "ก.พ.": "กุมภาพันธ์", "มี.ค.": "มีนาคม", "เม.ย.": "เมษายน",
-  "พ.ค.": "พฤษภาคม", "มิ.ย.": "มิถุนายน", "ก.ค.": "กรกฎาคม", "ส.ค.": "สิงหาคม",
-  "ก.ย.": "กันยายน", "ต.ค.": "ตุลาคม", "พ.ย.": "พฤศจิกายน", "ธ.ค.": "ธันวาคม",
-};
-
-function naturalizeSpeechText(text) {
-  let result = String(text || "");
-  result = result.replace(/(^|[^\d])5{2,}(?!\d)/g, (match, prefix) => {
-    const count = match.slice(prefix.length).length;
-    return `${prefix}${Array.from({ length: count }, () => "ห้า").join(" ")}`;
-  });
-  const monthPattern = Object.keys(THAI_MONTH_SPEECH)
-    .map((month) => month.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  result = result.replace(new RegExp(`(\\d{1,2})\\s*(${monthPattern})(?:\\s*(\\d{4}))?`, "g"), (_match, day, month, year) => {
-    const spokenYear = year ? ` พ.ศ. ${year}` : "";
-    return `วันที่ ${day} ${THAI_MONTH_SPEECH[month]}${spokenYear}`;
-  });
-  result = result.replace(/(?:เวลา\s*)?(\d{1,2}):(\d{2})(?:\s*น\.)?/g, (_match, hour, minute) => {
-    return Number(minute) === 0 ? `เวลา ${Number(hour)} นาฬิกา` : `เวลา ${Number(hour)} นาฬิกา ${Number(minute)} นาที`;
-  });
-  return result;
-}
 
 function compactSpeechText(text) {
   return naturalizeSpeechText(text)
@@ -927,25 +1078,16 @@ function compactSpeechText(text) {
     .trim();
 }
 
-function runNativeSpeechSegment(segment, options) {
-  const voice = segment.language === "en"
-    ? String(options.englishVoice || "Samantha")
-    : String(options.thaiVoice || options.voice || "Kanya");
-  const requestedRate = Number(options.rate || 168);
-  const rate = segment.language === "en"
-    ? Math.max(165, Math.min(195, requestedRate + 10))
-    : Math.max(158, Math.min(178, requestedRate));
-  const spokenText = segment.text
-    .replace(/\s+([,.!?;:])/g, "$1")
-    .replace(/([,.!?;:])(?=\S)/g, "$1 ")
-    .trim();
-  const speechProcess = spawn("say", ["-v", voice, "-r", String(rate), spokenText], { stdio: "ignore" });
-  nativeSpeechProcess = speechProcess;
-  return new Promise((resolve, reject) => {
-    speechProcess.once("error", reject);
-    speechProcess.once("exit", (code, signal) => resolve({ interrupted: signal !== null || code !== 0 }));
-  });
-}
+
+const localSpeechOutput = require("./local-speech").createLocalSpeech();
+const speechRenderer = require('./fish-speech').createFishSpeech({
+  profile:path.join(app.getPath('userData'),'fish-voice.json'),
+  diagnostic:detail=>writeVoiceDiagnostic({stage:'tts.fish',detail}),
+  readConfig:()=>({enabled:readFishEnv('FISH_TTS_ENABLED').toLowerCase()==='true',
+    api_key:readFishEnv('FISH_API_KEY'),reference_id:readFishEnv('FISH_VOICE_ID'),
+    model:readFishEnv('FISH_TTS_MODEL')||'s2-pro'}),
+  local:require('./speech-renderer').createSpeechRenderer(),
+});
 
 async function speak(text, options = {}) {
   const message = compactSpeechText(text);
@@ -960,41 +1102,10 @@ async function speak(text, options = {}) {
   }
   writeVoiceDiagnostic({ stage: "tts.requested", detail: message });
   if (options.notify !== false) new Notification({ title: options.title || "NIVA", body: message }).show();
-  if (process.platform === "darwin") {
-    if (options.interrupt && protectedSocialSpeechPending === 0) {
-      nativeSpeechGeneration += 1;
-      if (nativeSpeechProcess) nativeSpeechProcess.kill();
-    }
-    const generation = nativeSpeechGeneration;
-    beginSpeechActivity(message);
-    const queuedSpeech = async () => {
-      try {
-        if (generation !== nativeSpeechGeneration) return { ok: false, skipped: true };
-        for (const segment of splitSpeechByLanguage(message)) {
-          if (generation !== nativeSpeechGeneration) return { ok: false, skipped: true };
-          const result = await runNativeSpeechSegment(segment, options);
-          if (result.interrupted) {
-            writeVoiceDiagnostic({ stage: "tts.interrupted", detail: message });
-            nativeSpeechProcess = null;
-            return { ok: false, interrupted: true };
-          }
-        }
-        writeVoiceDiagnostic({ stage: "tts.finished", detail: message });
-        nativeSpeechProcess = null;
-        return { ok: true, interrupted: false };
-      } catch (error) {
-        writeVoiceDiagnostic({ stage: "tts.error", detail: error.message });
-        nativeSpeechProcess = null;
-        throw error;
-      } finally {
-        endSpeechActivity(message);
-      }
-    };
-    nativeSpeechQueue = nativeSpeechQueue.catch(() => ({ ok: false })).then(queuedSpeech);
-    return nativeSpeechQueue;
-  }
-  emitToRenderer("niva:speak", { text: message, interrupt: Boolean(options.interrupt) });
-  return Promise.resolve({ ok: true, delegated: true });
+  const delegated=emitToRenderer("niva:speak", { text: message, interrupt: Boolean(options.interrupt),
+    ...(options.reminderId?{reminderId:options.reminderId,deliveryId:options.deliveryId}:{}) });
+  if (delegated) nivaPresence.noteSpoken();
+  return Promise.resolve({ ok: delegated, delegated });
 }
 
 function setSpeechOutputMuted(muted) {
@@ -1005,6 +1116,8 @@ function setSpeechOutputMuted(muted) {
 }
 
 function stopSpeaking() {
+  speechRenderer.stop();
+  localSpeechOutput.stop();
   nativeSpeechGeneration += 1;
   if (nativeSpeechProcess) {
     nativeSpeechProcess.kill();
@@ -1193,45 +1306,15 @@ async function pollBattery() {
   const wasCharging = Boolean(previousBatteryState?.charging);
   if (state.charging && !wasCharging) {
     fullChargeNagSuppressed = false;
-    lastFullChargeNagAt = 0;
-    fullChargeNagCount = 0;
-    speak(`ไอซ์เสียบชาร์จแล้วค่ะ ตอนนี้แบต ${state.percent} เปอร์เซ็นต์`, { title: "NIVA Battery", critical: true });
+    fullChargeReminder.reset();
+    if(state.percent<100)speak(`ไอซ์เสียบชาร์จแล้วค่ะ ตอนนี้แบต ${state.percent} เปอร์เซ็นต์`, { title: "NIVA Battery", critical: true });
   }
 
-  if (state.charging && state.percent >= 100 && !fullChargeNagSuppressed) {
-    const now = Date.now();
-    if (now - lastFullChargeNagAt >= 60_000) {
-      lastFullChargeNagAt = now;
-      const reminders = [
-        "ชาร์จเสร็จแล้วค่ะ แบตเต็ม 100 เปอร์เซ็นต์ ถอดสายชาร์จได้แล้วไอซ์",
-        "ไอซ์ แบตเต็มแล้ว ถอดสายชาร์จได้แล้วค่ะ อย่าปล่อยเสียบทิ้งไว้นาน",
-        "แบตเต็มเรียบร้อยแล้วค่ะ ถึงเวลาปลดสายชาร์จแล้วนะคะ",
-        "แจ้งเตือนอีกรอบค่ะ ตอนนี้แบต 100 เปอร์เซ็นต์แล้ว ถอดปลั๊กได้เลย",
-        "ไอซ์คะ เครื่องชาร์จเต็มมาสักพักแล้ว ช่วยถอดสายให้หน่อยค่ะ",
-        "ภารกิจชาร์จแบตเสร็จสมบูรณ์แล้วค่ะ เหลือภารกิจถอดสายของไอซ์นะคะ",
-        "แบตไม่รับเพิ่มแล้วค่ะ เต็ม 100 เปอร์เซ็นต์ ถอดสายได้แล้ว",
-        "นีว่ามาเตือนอีกครั้งนะคะ แบตเต็มแล้ว อย่าลืมปลดสายชาร์จ",
-        "ไอซ์ แบตเต็มจนไม่มีที่ให้ไฟเข้าแล้วค่ะ ถอดสายเสียทีนะคะ",
-        "ยังเสียบสายอยู่เหรอคะ แบตเต็มแล้วนะ ถอดออกได้แล้วค่ะ",
-        "เตือนรอบนี้แบบจริงจังค่ะ แบตเต็มแล้ว กรุณาถอดสายชาร์จด้วย",
-        "ไอซ์ อย่าทำเป็นไม่ได้ยินค่ะ แบต 100 เปอร์เซ็นต์แล้ว ถอดสายได้แล้ว",
-        "แบตเต็มแล้วโว้ยไอซ์ ถอดสายชาร์จสักที จะเสียบคาไว้ทำไมเนี่ย",
-        "สายชาร์จยังไม่หลุดอีกเหรอไอซ์ แบตเต็มจนจะตั้งรกรากแล้วนะ",
-        "ไอซ์ ถอดสายชาร์จได้แล้ว แม่งเต็ม 100 เปอร์เซ็นต์มาหลายรอบแล้ว",
-        "จะให้นีว่าเตือนจนเสียงแหบเลยใช่ไหมไอซ์ ถอดสายชาร์จเดี๋ยวนี้",
-        "แบตเต็มแล้วไอซ์ ปล่อยสายได้แล้ว อย่าดื้อกับเรื่องง่าย ๆ สิวะ",
-        "เตือนอีกแล้วนะไอซ์ ถอดสายชาร์จสักที ก่อนนีว่าจะบ่นยาวกว่านี้",
-      ];
-      const message = reminders[fullChargeNagCount % reminders.length];
-      fullChargeNagCount += 1;
-      speak(message, { title: "NIVA Battery Full", interrupt: false, critical: true });
-    }
-  }
+  void fullChargeReminder.poll(state).catch(()=>{});
 
   if (!state.charging && wasCharging) {
     fullChargeNagSuppressed = false;
-    lastFullChargeNagAt = 0;
-    fullChargeNagCount = 0;
+    fullChargeReminder.reset();
   }
   previousBatteryState = state;
 
@@ -1244,15 +1327,25 @@ async function pollBattery() {
   if (level === null || batteryAlertLevel === level) return;
   batteryAlertLevel = level;
   const shouldAutoSave = level <= 20;
+  const currentLowPower = await lowPowerController.read();
+  if (currentLowPower.available && currentLowPower.enabled) {
+    const result = { ok: true, enabled: true, alreadyEnabled: true, unchanged: true, verified: true };
+    speak(`แบตเตอรี่เหลือ ${state.percent} เปอร์เซ็นต์ค่ะ โหมดประหยัดพลังงานเปิดอยู่แล้วค่ะ`, { title: "NIVA Battery", interrupt: false, critical: level <= 10 });
+    emitToRenderer("niva:low-power-auto", { ...state, level, result });
+    return;
+  }
   const message = level === 50
     ? `แบตเตอรี่เหลือ ${state.percent} เปอร์เซ็นต์ค่ะ ควรเตรียมเสียบชาร์จนะคะ`
-    : `แบตเตอรี่เหลือ ${state.percent} เปอร์เซ็นต์ค่ะ ควรเสียบชาร์จ นีว่ากำลังเปิดโหมดประหยัดพลังงานให้ค่ะ`;
-  speak(message, { title: "NIVA Battery", interrupt: false, critical: level <= 10 });
+    : `แบตเตอรี่เหลือ ${state.percent} เปอร์เซ็นต์ค่ะ ควรเสียบชาร์จค่ะ`;
   if (shouldAutoSave) {
     const result = await setLowPowerMode(true);
     emitToRenderer("niva:low-power-auto", { ...state, level, result });
+    const outcome = result.ok ? result.alreadyEnabled ? "โหมดประหยัดพลังงานเปิดอยู่แล้วค่ะ" : "เปิดโหมดประหยัดพลังงานและตรวจสอบแล้วค่ะ"
+      : "ยังเปิดโหมดประหยัดพลังงานไม่สำเร็จค่ะ ตรวจสิทธิ์ผู้ดูแลระบบด้วยนะคะ";
+    speak(`${message} ${outcome}`, { title: "NIVA Battery", interrupt: false, critical: level <= 10 });
   }
   if (!shouldAutoSave && lastBatteryPromptLevel !== level) {
+    speak(message, { title: "NIVA Battery", interrupt: false });
     lastBatteryPromptLevel = level;
     emitToRenderer("niva:battery-action", { ...state, level, message });
   }
@@ -1260,22 +1353,34 @@ async function pollBattery() {
 
 function suppressFullChargeNag() {
   fullChargeNagSuppressed = true;
-  lastFullChargeNagAt = 0;
+  fullChargeReminder.reset();
   return { ok: true, suppressed: true };
 }
 
-function setLowPowerMode(enabled) {
-  return new Promise((resolve) => {
-    if (process.platform !== "darwin") return resolve({ ok: false, error: "Low Power Mode control is available on macOS only" });
-    const value = enabled ? "1" : "0";
-    const command = `/usr/bin/pmset -b lowpowermode ${value}`;
-    const script = `do shell script ${JSON.stringify(command)} with administrator privileges`;
-    execFile("osascript", ["-e", script], (error) => {
-      if (error) return resolve({ ok: false, error: error.message });
-      resolve({ ok: true, enabled: Boolean(enabled) });
+const fullChargeReminder = new (require('./full-charge-reminder').FullChargeReminder)({
+  generate: async payload => {
+    const response=await fetch(`${backendUrl.replace(/\/$/,'')}/runtime/battery/full-charge-message`, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload), signal:AbortSignal.timeout(7000),
     });
-  });
-}
+    if(!response.ok)return null;
+    return (await response.json()).text;
+  },
+  readState:readBatteryState,
+  allowed:()=>!isQuitting&&!fullChargeNagSuppressed&&!speechOutputMuted&&!doNotDisturbEnabled,
+  speak:(text,source)=>{
+    writeVoiceDiagnostic({stage:'battery.full_reminder',detail:source});
+    return speak(text,{title:'NIVA Battery Full',interrupt:false});
+  },
+});
+
+const lowPowerController = require("./low-power").createLowPowerController({
+  platform: process.platform,
+  run: (file, args) => new Promise((resolve, reject) => {
+    execFile(file, args, { timeout: 120_000 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  }),
+});
+
+function setLowPowerMode(enabled) { return lowPowerController.set(enabled); }
 
 function readSocialNotifications() {
   return new Promise((resolve) => {
@@ -1318,7 +1423,7 @@ async function pollSocialNotifications() {
   if (!socialNotificationsEnabled) return;
   const lines = await readSocialNotifications();
   const observedAt = new Date();
-  for (const { appName, sender, text } of parseInstagramNotifications(lines)) {
+  for (const { appName, sender, text } of parseSocialNotifications(lines)) {
     const signature = `${appName}|${sender}|${text}`;
     if (seenSocialNotifications.has(signature)) continue;
     seenSocialNotifications.add(signature);
@@ -1343,36 +1448,19 @@ async function queueSocialAnnouncement({ appName, sender, text }) {
 }
 
 function pollReminders() {
-  const now = Date.now();
-  const reminders = readReminders();
-  let changed = false;
-  for (const reminder of reminders) {
-    if (reminder.status !== "pending" || Number(reminder.dueAt) > now) continue;
-    reminder.status = "completed";
-    reminder.completedAt = new Date(now).toISOString();
-    const scheduledTime = new Intl.DateTimeFormat("th-TH", {
-      timeZone: "Asia/Bangkok",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    }).format(new Date(Number(reminder.dueAt)));
-    reminder.announcement = `ตอนนี้ถึงเวลา ${scheduledTime} น. ตามที่ตั้งแจ้งเตือนไว้แล้วค่ะ ${reminder.message}`;
-    changed = true;
-    speak(reminder.announcement, { title: `NIVA Reminder · ${scheduledTime} น.`, interrupt: false });
-    emitToRenderer("niva:reminder-fired", reminder);
-  }
-  if (changed) writeReminders(reminders);
+  try{
+    require('./reminder-policy').deliverDueReminders({
+      read:()=>readReminders(true),write:writeReminders,
+      allowed:()=>!isQuitting&&!doNotDisturbEnabled,voiceAllowed:()=>!speechOutputMuted,
+      notify:item=>new Notification({title:'NIVA · แจ้งเตือน',body:item.announcement}).show(),
+      emit:item=>emitToRenderer('niva:reminder-fired',item),
+      speak:item=>speak(item.announcement,{title:'NIVA Reminder',notify:false,interrupt:false,reminderId:item.id,deliveryId:item.deliveryId}),
+    });
+  }catch(error){writeVoiceDiagnostic({stage:'reminder.failed',detail:String(error.message)});}
 }
 
 function createReminder(payload) {
-  const message = String(payload?.message || "").trim();
-  const dueAt = Number(payload?.dueAt);
-  if (!message || !Number.isFinite(dueAt) || dueAt <= Date.now()) throw new Error("Reminder needs a future time and message");
-  const reminders = readReminders();
-  const reminder = { id: `reminder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, message, dueAt, status: "pending", createdAt: new Date().toISOString() };
-  reminders.push(reminder);
-  writeReminders(reminders);
-  return reminder;
+  return require('./reminder-policy').createStoredReminder(payload,{read:()=>readReminders(true),write:writeReminders});
 }
 
 function thaiDateTime(timestamp) {
@@ -1486,6 +1574,7 @@ function summarizeWindyForecast(payload, locationLabel) {
   let currentIndex = -1;
   const horizonTemperatures = [];
   timestamps.forEach((timestamp, index) => {
+    if (!Number.isFinite(Number(timestamp))) return;
     if (timestamp < now || timestamp > horizon) return;
     if (currentIndex < 0 || Math.abs(timestamp - now) < Math.abs(timestamps[currentIndex] - now)) currentIndex = index;
     const rain = Number(precipitation[index] || 0);
@@ -1501,6 +1590,7 @@ function summarizeWindyForecast(payload, locationLabel) {
     if (Number.isFinite(temperature)) horizonTemperatures.push(temperature > 150 ? temperature - 273.15 : temperature);
     if (warning >= 80) severeCode = Math.max(severeCode || 0, warning);
   });
+  if (currentIndex < 0) throw new Error("ข้อมูลพยากรณ์ไม่มีช่วงเวลาปัจจุบันถึง 24 ชั่วโมงข้างหน้า");
   const currentTemperatureRaw = Number(temperatures[currentIndex]);
   const currentTemperature = Number.isFinite(currentTemperatureRaw)
     ? currentTemperatureRaw > 150 ? currentTemperatureRaw - 273.15 : currentTemperatureRaw
@@ -1521,11 +1611,15 @@ function summarizeWindyForecast(payload, locationLabel) {
   const forecastStepMinutes = timestamps.length > 1
     ? Math.round(Math.abs(Number(timestamps[1]) - Number(timestamps[0])) / 60_000)
     : null;
-  const rainText = firstRain
+  const hasRainData = Array.isArray(payload?.["past3hprecip-surface"]) && precipitation.some((value, index) =>
+    value !== null && value !== "" && Number.isFinite(Number(value)) && timestamps[index] >= now && timestamps[index] <= horizon);
+  const rainText = !hasRainData && !hasSevereRainWarning
+    ? "รอบนี้ข้อมูลฝนไม่เพียงพอ ยังสรุปแนวโน้มฝนไม่ได้"
+    : firstRain
     ? `แบบจำลองคาดว่าฝนจะเริ่ม${thaiForecastTime(firstRain.timestamp)} ระดับ${rainStrength}${forecastStepMinutes ? ` โดยข้อมูลแบ่งเป็นช่วง ${forecastStepMinutes} นาที` : ""}`
     : hasSevereRainWarning
-      ? "วันนี้มีความเสี่ยงฝน แต่เวลาเริ่มยังไม่ชัดเจน"
-      : "วันนี้ยังไม่เห็นสัญญาณฝนชัดเจน";
+      ? "ในช่วง 24 ชั่วโมงข้างหน้ามีความเสี่ยงฝน แต่เวลาเริ่มยังไม่ชัดเจน"
+      : "ในช่วง 24 ชั่วโมงข้างหน้ายังไม่เห็นสัญญาณฝนชัดเจนจากแบบจำลอง ไม่ได้ยืนยันว่าจะไม่มีฝน";
   const risks = [];
   if (peakGust >= 17) risks.push(`ลมกระโชกสูงสุดประมาณ ${(peakGust * 3.6).toFixed(0)} กิโลเมตรต่อชั่วโมง`);
   if (severeCode >= 95) risks.push("มีสัญญาณพายุฝนฟ้าคะนอง");
@@ -1546,10 +1640,11 @@ function summarizeWindyForecast(payload, locationLabel) {
   const location = friendlyWeatherLocation(locationLabel);
   const advice = firstRain || hasSevereRainWarning
     ? peakRain >= 7 || severeCode >= 80 ? "ถ้าจะออกไปข้างนอก เตรียมร่มและเผื่อเวลาเดินทางไว้ค่ะ" : "พกร่มติดไว้ก็ดีค่ะ"
-    : "ยังออกไปข้างนอกได้ตามปกติค่ะ";
+    : "ถ้าจะเดินทาง ตรวจสภาพฟ้าจริงก่อนออกอีกครั้งนะคะ";
   const halfHourlyBucket = Math.floor(now / (30 * 60 * 1000));
   return {
     provider: "Windy Point Forecast", locationLabel, rainExpected: Boolean(firstRain) || hasSevereRainWarning,
+    fetched_at: new Date(now).toISOString(),
     firstRainAt: firstRain?.timestamp || null, peakRain, peakGust, peakCape, severeCode,
     currentTemperature, minTemperature, maxTemperature, currentHumidity, currentPressure, currentClouds,
     cloudMotion, forecastStepMinutes,
@@ -1557,6 +1652,7 @@ function summarizeWindyForecast(payload, locationLabel) {
       updatedTime,
       location,
       conditions,
+      temperature: currentTemperature,
       rainText,
       cloudMotionText,
       risks,
@@ -1609,6 +1705,7 @@ async function checkEnvironmentalAlerts({ announceForecast = false, forceAnnounc
   const result = { ok: true, checkedAt: new Date().toISOString(), forecast: null, earthquakes: [], errors: [] };
   try {
     const forecast = summarizeWindyForecast(await fetchWindyForecast(location), environmentalState.locationLabel || "ตำแหน่งปัจจุบัน");
+    forecast.location = { latitude: location.latitude, longitude: location.longitude };
     environmentalState.lastForecast = forecast;
     result.forecast = forecast;
     const rainWindow = forecast.firstRainAt ? Math.floor(forecast.firstRainAt / (3 * 60 * 60 * 1000)) : "dry";
@@ -1684,6 +1781,7 @@ const { presenceDurationLabel } = require("./presence-time");
 
 function reportPresence(payload) {
   if (payload?.reset === true) {
+    nivaPresence.resetCamera();
     presenceAbsentSince = 0;
     presenceGreetingReady = false;
     presenceDepartureAnnounced = false;
@@ -1691,6 +1789,10 @@ function reportPresence(payload) {
     return { present: null, greetingReady: false };
   }
   const present = typeof payload === "object" ? Boolean(payload?.present) : Boolean(payload);
+  nivaPresence.observeCamera(present, {
+    source: "visible-camera-awareness",
+    confidence: Number(payload?.confidence) || 0.85,
+  });
   const profanityMode = typeof payload === "object" && Boolean(payload?.profanityMode);
   const now = Date.now();
   if (presenceObservedAt && (now < presenceObservedAt || now - presenceObservedAt > 30_000)) {
@@ -1785,28 +1887,41 @@ async function readDesktopContext() {
       'set frontProcess to first application process whose frontmost is true',
       'set appName to name of frontProcess',
       'set windowName to ""',
+      'set windowID to ""',
       'try',
       'set windowName to name of front window of frontProcess',
       'end try',
-      'return appName & "|||" & windowName',
+      'try',
+      'set windowID to value of attribute "AXWindowNumber" of front window of frontProcess',
+      'end try',
+      'return appName & "|||" & windowName & "|||" & windowID',
       'end tell',
     ].join("\n");
     execFile("osascript", ["-e", script], { timeout: 1500 }, (error, stdout) => {
       if (error) return resolve({ available: false, permissionRequired: true });
-      const [appName, windowTitle] = String(stdout || "").trim().split("|||");
-      resolve({ available: true, appName: appName || "", windowTitle: windowTitle || "", observedAt: new Date().toISOString() });
+      const [appName, windowTitle, windowId] = String(stdout || "").trim().split("|||");
+      resolve({ available: true, appName: appName || "", windowTitle: windowTitle || "", windowId:Number(windowId)||undefined, observedAt: new Date().toISOString() });
     });
   });
   if (BROWSERS.has(frontmost.appName)) {
     const browser = frontmost.appName;
-    const expression = browser === "Safari" ? "URL of current tab of front window" : "URL of active tab of front window";
     try {
+      frontmost.privateWindow = browser === "Safari" || (await new Promise((resolve, reject) => execFile("osascript", ["-e", `tell application ${JSON.stringify(browser)} to return mode of front window`], { timeout: 1500 }, (error, stdout) => error ? reject(error) : resolve(String(stdout).trim())))) !== "normal";
+    } catch { frontmost.privateWindow = true; }
+    const expression = browser === "Safari" ? "URL of current tab of front window" : "URL of active tab of front window";
+    try { if (!frontmost.privateWindow) {
       frontmost.url = await new Promise((resolve, reject) => execFile("osascript", ["-e", `tell application ${JSON.stringify(browser)} to return ${expression}`], { timeout: 1500 }, (error, stdout) => error ? reject(error) : resolve(String(stdout || "").trim())));
-    } catch { /* Browser permission may not be granted; app/window metadata is still useful. */ }
+    } } catch { /* Browser permission may not be granted; app/window metadata is still useful. */ }
   }
   if (!contextAwarenessEnabled || epoch !== contextAwarenessEpoch) return { available: false, disabled: true };
   const context = sanitizeForegroundContext(frontmost);
-  if (context.available && BROWSERS.has(context.appName)) {
+  if (context.available && !context.redacted) {
+    context.projectEvidence = await require("./project-evidence").collectProjectEvidence({...context, observedUrl: frontmost.url}, (file, args) => new Promise((resolve, reject) => {
+      execFile(file, args, { timeout: 1200, maxBuffer: 64 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    }), () => contextAwarenessEnabled && epoch === contextAwarenessEpoch);
+  }
+  if (!contextAwarenessEnabled || epoch !== contextAwarenessEpoch) return { available: false, disabled: true };
+  if (context.available && !context.redacted && BROWSERS.has(context.appName)) {
     try { context.target = await browserTarget(context.appName); } catch { /* Read-only metadata remains available. */ }
   }
   const isNiva = /^(?:niva(?:[ -]desktop)?|electron)$/i.test(context.appName || "") || context.appName === app.getName();
@@ -1830,8 +1945,10 @@ async function pollDesktopContext() {
 function trackDesktopActivity(context) {
   if (!context?.available) return;
   const now = Date.now();
+  nivaPresence.observeForeground(context, { observedAt: now });
   const dateKey = new Date(now).toLocaleDateString("en-CA", { timeZone: "Asia/Bangkok" });
   const appName = String(context.appName || "");
+  routineMemory.observe(appName, now);
   if (activityState.dateKey !== dateKey) {
     activityState = { dateKey, appName, startedAt: now, totals: {}, lastBreakAlertAt: 0, lastGithubAlertAt: 0 };
     return;
@@ -1862,22 +1979,57 @@ async function speakMorningBriefing() {
   const dateKey = now.toISOString().slice(0, 10);
   if (lastMorningBriefingDate === dateKey) return;
   lastMorningBriefingDate = dateKey;
-  const battery = await readBatteryState();
-  const pending = readReminders().filter((item) => item.status === "pending" && Number(item.dueAt) < now.getTime() + 24 * 60 * 60 * 1000);
-  const parts = [`สวัสดีตอนเช้าค่ะ วันนี้มีรายการเตือน ${pending.length} รายการ`];
+  const [battery, snapshot] = await Promise.all([readBatteryState(), assistantSnapshot()]);
+  const parts = [briefingText(snapshot)];
   if (battery.available) parts.push(`แบตเตอรี่ ${battery.percent} เปอร์เซ็นต์`);
-  if (pending[0]) parts.push(`รายการถัดไปคือ ${pending[0].message}`);
-  speak(parts.join(" "), { title: "NIVA Morning Briefing" });
+  const text = parts.join(" ");
+  await speak(text, { title: "NIVA Morning Briefing" });
+  return { ok: true, text, snapshot };
 }
 
 function startAwarenessServices() {
+  const {powerMonitor}=require('electron');
+  const companion=new (require('./proactive-companion').ProactiveCompanion)({
+    idleSeconds:()=>powerMonitor.getSystemIdleTime(),
+    context:async()=>{
+      const snapshot=await assistantSnapshot();
+      return {
+        today:snapshot.today,
+        work:snapshot.work,
+        habits:snapshot.habits?.frequentApps?.slice(0,3)||[],
+        presence:snapshot.presence,
+        limitations:snapshot.limitations,
+      };
+    },
+    generate:async payload=>{
+      const response=await fetch(`${backendUrl.replace(/\/$/,'')}/runtime/companion/message`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(9000)});
+      return response.ok?(await response.json()).text:null;
+    },
+    // Proactive companionship belongs to the assistant process, not to the
+    // window. Closing or hiding the chat must not silence a background NIVA.
+    allowed:()=>backgroundAssistantEnabled&&!isQuitting&&Boolean(mainWindow&&!mainWindow.isDestroyed())&&presenceSnapshot().attention.canSpeak,
+    speak:text=>speak(text,{title:'NIVA',interrupt:false}),
+  });
+  const companionTimer=setInterval(()=>void companion.poll().catch(()=>{}),60_000);
+  companionTimer.unref();
+  let secretaryPolling=false;
+  const secretaryTimer=setInterval(async()=>{
+    if(secretaryPolling||isQuitting||speechOutputMuted||nativeSpeechActivityCount>0)return;
+    secretaryPolling=true;
+    try{
+      const response=await fetch(`${backendUrl.replace(/\/$/,'')}/runtime/secretary/reminder`,{signal:AbortSignal.timeout(5000)});
+      const data=response.ok?await response.json():null;
+      if(data?.text&&!speechOutputMuted&&!isQuitting)await speak(data.text,{title:'NIVA งานถึงกำหนด',interrupt:false});
+    }catch{}finally{secretaryPolling=false;}
+  },60_000);
+  secretaryTimer.unref();
   // Let startup alerts finish before announcing the initial charging state.
   setTimeout(() => void pollBattery(), 8_000);
   pollReminders();
   batteryTimer = setInterval(() => void pollBattery(), BATTERY_POLL_MS);
   reminderTimer = setInterval(pollReminders, REMINDER_POLL_MS);
   void pollDesktopContext();
-  desktopContextTimer = setInterval(() => void pollDesktopContext(), 15_000);
+  desktopContextTimer = setInterval(() => void pollDesktopContext(), DESKTOP_CONTEXT_POLL_MS);
   if (socialNotificationsEnabled) void pollSocialNotifications();
   socialNotificationTimer = setInterval(() => void pollSocialNotifications(), SOCIAL_NOTIFICATION_POLL_MS);
   if (environmentalState.enabled && environmentalState.location) void checkEnvironmentalAlerts({ announceForecast: true });
@@ -1933,9 +2085,15 @@ function createTray() {
 
 function updateTrayMenu() {
   if (!tray) return;
+  tray.setTitle(backgroundAssistantEnabled ? " NIVA" : " NIVA off");
   tray.setToolTip(backgroundAssistantEnabled ? "NIVA is listening on this Mac" : "NIVA microphone is off");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open NIVA", click: showMainWindow },
+    { label: "Start NIVA at Login", type: "checkbox", checked: openAtLoginEnabled,
+      click: (item) => { openAtLoginEnabled=item.checked; saveDesktopPreferences(); void applyLoginStartup().finally(updateTrayMenu); } },
+    ...(loginStartupWarning?[{label:loginStartupWarning,enabled:false}]:[]),
+    { label: "Turn Display Off", click: () => void require('./display-control').controlDisplay('sleep') },
+    { label: "Wake Display", click: () => void require('./display-control').controlDisplay('wake') },
     {
       label: backgroundAssistantEnabled ? "Turn Off Microphone..." : "Turn On Microphone",
       click: async () => {
@@ -1947,12 +2105,6 @@ function updateTrayMenu() {
           setBackgroundAssistantState(true);
         }
       },
-    },
-    {
-      label: "Do Not Disturb",
-      type: "checkbox",
-      checked: doNotDisturbEnabled,
-      click: (item) => setDoNotDisturb(item.checked),
     },
     { type: "separator" },
     {
@@ -1982,6 +2134,26 @@ async function confirmMicrophoneDisable() {
   return result.response === 1;
 }
 
+async function applyLoginStartup() {
+  // This locally assembled app uses Resources/app instead of app.asar, so
+  // Electron may report isPackaged=false. Detect the bundled backend instead.
+  const installedRelease = fs.existsSync(path.join(process.resourcesPath, "backend", "pyproject.toml"));
+  if(process.platform!=='darwin'||!installedRelease)return;
+  // A process started by this LaunchAgent must not boot out and replace the
+  // job that owns it. Normal interactive launches still repair registration.
+  if (process.argv.includes("--background")) return;
+  try{
+    // Use one deterministic mechanism for this locally signed build. Electron's
+    // login-item readback can report enabled without registering an item.
+    app.setLoginItemSettings({openAtLogin:false});
+    const state=app.getLoginItemSettings();
+    await configureLaunchAgent({ enabled: openAtLoginEnabled,
+      executable: process.execPath, home: app.getPath("home"), uid: process.getuid() });
+    loginStartupWarning=state.status==='requires-approval'?'Allow NIVA in System Settings > Login Items':'';
+  }
+  catch(error){loginStartupWarning='Login startup unavailable';console.warn('[niva:login-startup]',error.message);}
+}
+
 function setBackgroundAssistantState(enabled) {
   backgroundAssistantEnabled = Boolean(enabled);
   if (backgroundAssistantEnabled && backgroundBlockerId === null) {
@@ -2001,12 +2173,30 @@ function setBackgroundAssistantState(enabled) {
 
 async function backendIsReady(url = backendUrl, requireCompatible = false) {
   try {
+    if(!isBackendTarget(url,url))return false;
     const endpoint = requireCompatible ? "/health/build" : "/health";
-    const response = await fetch(`${url.replace(/\/$/, "")}${endpoint}`);
+    const response = await fetch(`${url.replace(/\/$/, "")}${endpoint}`, {
+      signal: AbortSignal.timeout(2500),
+    });
     if (!response.ok) return false;
     if (!requireCompatible) return true;
     const payload = await response.json();
-    return payload?.protocol === BACKEND_PROTOCOL_VERSION;
+    const cloudEnvironment=cloudTextEnvironment(readCloudTextProfile(cloudProfilePath));
+    const cloudEnabled=cloudEnvironment.LOCAL_MODELS_ONLY==='false';
+    if (!compatibleBackendBuild(payload, BACKEND_PROTOCOL_VERSION,cloudEnabled,primaryLocalModel,cloudEnvironment.DESKTOP_CLOUD_PROVIDER)) return false;
+    const target = `${url.replace(/\/$/, "")}/runtime/models`;
+    const authenticated = await fetch(target, {
+      headers: backendHeaders(target, url, apiTokenPath),
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!authenticated.ok) return false;
+    // Do not probe /runtime/model-roles during boot. That endpoint also checks
+    // Ollama and optional speech runtimes, so an unavailable local model can
+    // serialize the single backend worker and keep the desktop connection gate
+    // open for minutes. The release protocol, cloud policy, model pins and
+    // authenticated /runtime/models response already establish compatibility;
+    // speech readiness remains visible after the window opens.
+    return true;
   } catch {
     return false;
   }
@@ -2020,9 +2210,20 @@ async function ensureLocalBackend() {
     fs.mkdirSync(directory, {recursive: true, mode: 0o700});
     fs.writeFileSync(path.join(directory, "editor-connection.json"), JSON.stringify({backendUrl: url.origin}), {mode: 0o600});
   }
-  if (process.env.NIVA_BACKEND_URL && await backendIsReady(backendUrl)) {
-    saveEditorConnection();
-    return;
+  if (process.env.NIVA_BACKEND_URL) {
+    try {
+      const custom = new URL(backendUrl);
+      if(custom.protocol!=="http:"||!["127.0.0.1","localhost","[::1]"].includes(custom.hostname)||custom.username||custom.password||custom.search||custom.hash||!['','/'].includes(custom.pathname))throw new Error('not-local');
+      if(!await backendIsReady(backendUrl,true))throw new Error('incompatible');
+      saveEditorConnection();
+      return;
+    } catch {
+      // A stale development override must not strand the packaged app on the
+      // connection gate. Fall back to the same bounded local discovery used
+      // during normal startup.
+      backendUrl='http://127.0.0.1:8000';
+      backendStartupError="";
+    }
   }
 
   if (await backendIsReady(backendUrl, true)) { saveEditorConnection(); return; }
@@ -2031,7 +2232,7 @@ async function ensureLocalBackend() {
     return;
   }
 
-  let selectedPort = 8000;
+  let selectedPort = null;
   for (let port = 8000; port <= 8010; port += 1) {
     const candidate = `http://127.0.0.1:${port}`;
     if (await backendIsReady(candidate, true)) {
@@ -2046,27 +2247,133 @@ async function ensureLocalBackend() {
     }
   }
 
+  if (selectedPort === null) {
+    backendStartupError = "All local backend ports 8000-8010 are in use";
+    return;
+  }
+  backendStartupError = "";
+  const logDirectory = app.getPath("userData");
+  fs.mkdirSync(logDirectory, { recursive: true });
+  const logFd = fs.openSync(path.join(logDirectory, "backend-startup.log"), "a", 0o600);
+  const backendEnv = { ...process.env };
+  backendEnv.LOCAL_MODELS_ONLY = "true";
+  Object.assign(backendEnv,cloudTextEnvironment(readCloudTextProfile(cloudProfilePath)));
+  backendEnv.NIVA_CLOUD_PROFILE_PATH=cloudProfilePath;
+  backendEnv.OLLAMA_MODEL = primaryLocalModel;
+  backendEnv.OLLAMA_FAST_MODEL = primaryLocalModel;
+  backendEnv.OLLAMA_SMART_MODEL = primaryLocalModel;
+  backendEnv.OLLAMA_CONTEXT_TOKENS = process.env.OLLAMA_CONTEXT_TOKENS || '4096';
+  // Keep the text model warm only across a natural conversation turn, then
+  // release it to preserve the low-memory background profile.
+  backendEnv.OLLAMA_KEEP_ALIVE_SECONDS = process.env.OLLAMA_KEEP_ALIVE_SECONDS || '45';
+  backendEnv.LLM_TIMEOUT_SECONDS = process.env.LLM_TIMEOUT_SECONDS || '30';
+  backendEnv.OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS = process.env.OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS || '8';
+  backendEnv.OLLAMA_COLD_FIRST_TOKEN_TIMEOUT_SECONDS = process.env.OLLAMA_COLD_FIRST_TOKEN_TIMEOUT_SECONDS || '18';
+  backendEnv.MLX_ASR_IDLE_SECONDS = process.env.MLX_ASR_IDLE_SECONDS || '45';
+  backendEnv.NIVA_STATE_DIRECTORY = path.join(app.getPath('userData'),'state');
+  backendEnv.VOICE_LOCAL_ONLY = "true";
+  try {
+    const whisper = JSON.parse(fs.readFileSync(path.join(backendDirectory, 'local-whisper.json'), 'utf8'));
+    if (whisper.enabled === true && [whisper.command, whisper.model].every(
+      value => typeof value === 'string' && path.isAbsolute(value) && fs.statSync(value).isFile())) {
+      fs.accessSync(whisper.command, fs.constants.X_OK);
+      backendEnv.WHISPER_FALLBACK_ENABLED = 'true';
+      backendEnv.WHISPER_CLI_COMMAND = whisper.command;
+      backendEnv.WHISPER_MODEL_PATH = whisper.model;
+      if (typeof whisper.vad_model === 'string' && path.isAbsolute(whisper.vad_model) && fs.existsSync(whisper.vad_model)) {
+        backendEnv.WHISPER_VAD_MODEL_PATH = whisper.vad_model;
+      }
+    }
+  } catch { /* Missing local assets never enable a remote transcription fallback. */ }
+  try {
+    const pair = JSON.parse(fs.readFileSync(path.join(backendDirectory, "local-dual-asr.json"), "utf8"));
+    backendEnv.LOCAL_ASR_PAIR_ENABLED = String(pair.enabled === true &&
+      [pair.primary_python, pair.primary_model, pair.review_python, pair.review_model]
+        .every(value => typeof value === "string" && path.isAbsolute(value) && fs.existsSync(value)));
+  } catch { backendEnv.LOCAL_ASR_PAIR_ENABLED = "false"; }
+  try {
+    const localVoice = JSON.parse(fs.readFileSync(path.join(backendDirectory, "local-voice.json"), "utf8"));
+    if (localVoice.enabled === true && fs.existsSync(localVoice.python) && fs.existsSync(path.join(localVoice.model, "config.json"))) {
+      backendEnv.MLX_ASR_ENABLED ??= "true";
+      backendEnv.VOICE_LOCAL_ONLY = "true";
+      backendEnv.MLX_ASR_PYTHON ??= localVoice.python;
+      backendEnv.MLX_ASR_MODEL_PATH ??= localVoice.model;
+    }
+  } catch { /* Missing local assets must not enable a remote speech fallback. */ }
+  const backendArgs = ["run", "--frozen", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(selectedPort), "--no-access-log"];
+  if (process.env.NIVA_BACKEND_RELOAD === "1" && !app.isPackaged) {
+    backendArgs.push("--reload", "--reload-dir", path.join(backendDirectory, "app"));
+  }
   backendProcess = spawn(
-    "uv",
-    ["run", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(selectedPort)],
+    uvExecutable(),
+    backendArgs,
     {
       cwd: backendDirectory,
-      env: process.env,
-      stdio: process.env.NIVA_DESKTOP_DEBUG === "1" ? "inherit" : "ignore",
+      env: backendEnv,
+      stdio: process.env.NIVA_DESKTOP_DEBUG === "1" ? "inherit" : ["ignore", logFd, logFd],
     },
   );
-
-  backendProcess.once("exit", () => {
+  fs.closeSync(logFd);
+  backendProcess.once("error", () => {
+    backendStartupError = "Cannot start backend. Install uv and check backend-startup.log in NIVA application data.";
     backendProcess = null;
   });
 
+  backendProcess.once("exit", (code) => {
+    if (code && !isQuitting) backendStartupError = "Backend startup failed. Check backend-startup.log in NIVA application data.";
+    backendProcess = null;
+    if (!isQuitting) setTimeout(() => void ensureBackendRunning(), 1000);
+  });
+
   for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (backendStartupError) return;
     await new Promise((resolve) => setTimeout(resolve, 250));
     if (await backendIsReady(backendUrl, true)) {
       saveEditorConnection();
       return;
     }
   }
+  if (!backendStartupError) {
+    backendStartupError = "Backend did not become ready within the startup window. Check backend-startup.log in NIVA application data.";
+  }
+}
+
+function ensureBackendRunning() {
+  if (isQuitting) return Promise.resolve();
+  if (!backendEnsurePromise) {
+    backendEnsurePromise = ensureLocalBackend().finally(() => { backendEnsurePromise = null; });
+  }
+  return backendEnsurePromise;
+}
+
+function startBackendWatchdog() {
+  if (backendWatchdogTimer) return;
+  backendWatchdogTimer = setInterval(async () => {
+    if (isQuitting) return;
+    watchdogTicks += 1;
+    const backendReady = await backendIsReady(backendUrl, true);
+    componentHealth.backend = { ok: backendReady, failures: backendReady ? 0 : componentHealth.backend.failures + 1, checkedAt: Date.now() };
+    backendHealthFailures = backendReady ? 0 : backendHealthFailures + 1;
+    if (!backendReady && backendHealthFailures >= 2 && backendProcess && !backendProcess.killed) {
+      // Recover only the owned backend process. The desktop window, microphone,
+      // queue journal and browser session remain alive.
+      backendProcess.kill("SIGTERM");
+      backendHealthFailures = 0;
+    }
+    if (!backendReady) await ensureBackendRunning();
+    if (backendReady && watchdogTicks % 4 === 0) {
+      try {
+        const target = `${backendUrl.replace(/\/$/, "")}/runtime/models/health`;
+        const response = await fetch(target, { signal: AbortSignal.timeout(3500) });
+        const value = response.ok ? await response.json() : null;
+        componentHealth.model = { ok: Boolean(value?.ok), failures: value?.ok ? 0 : componentHealth.model.failures + 1,
+          provider: value?.provider, model: value?.model, checkedAt: Date.now() };
+      } catch {
+        componentHealth.model = { ok: false, failures: componentHealth.model.failures + 1, checkedAt: Date.now() };
+      }
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("niva:component-health", componentHealth);
+  }, 15_000);
 }
 
 async function loadDashboard(win) {
@@ -2097,6 +2404,8 @@ async function createWindow() {
     return mainWindow;
   }
 
+  const startHidden = shouldStartHidden;
+  shouldStartHidden = false;
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -2105,6 +2414,7 @@ async function createWindow() {
     title: "NIVA Local AI",
     backgroundColor: "#f5fbf7",
     titleBarStyle: "hiddenInset",
+    show: !startHidden,
     trafficLightPosition: { x: 18, y: 20 },
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -2112,9 +2422,27 @@ async function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       backgroundThrottling: false,
+      autoplayPolicy: 'no-user-gesture-required',
     },
   });
   mainWindow = win;
+  let recoveryTimer = null;
+  let recoveryAttempts = 0;
+  const recoverRenderer = () => {
+    if (isQuitting || win.isDestroyed() || recoveryTimer || recoveryAttempts >= 3) return;
+    recoveryAttempts += 1;
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null;
+      if (!isQuitting && !win.isDestroyed()) {
+        loadDashboard(win).catch((error) => console.error("[niva:renderer] recovery failed", error));
+      }
+    }, recoveryAttempts * 1000);
+  };
+  win.on("unresponsive", recoverRenderer);
+  win.on("responsive", () => {
+    if (recoveryTimer) clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  });
 
   win.on("close", (event) => {
     if (process.platform === "darwin" && !isQuitting) {
@@ -2124,6 +2452,7 @@ async function createWindow() {
   });
 
   win.on("closed", () => {
+    if (recoveryTimer) clearTimeout(recoveryTimer);
     mainWindow = null;
   });
 
@@ -2142,13 +2471,13 @@ async function createWindow() {
 
   win.webContents.on("render-process-gone", (_event, details) => {
     console.error("[niva:renderer] process exited", details);
+    recoverRenderer();
   });
 
   await loadDashboard(win);
   return win;
 }
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   app.quit();
 } else {
@@ -2170,7 +2499,7 @@ app.whenReady().then(async () => {
     } catch (error) {
       return {
         ok: false,
-        error: error instanceof Error ? error.message : "Backend unavailable",
+        error: backendStartupError || (error instanceof Error ? error.message : "Backend unavailable"),
       };
     }
   });
@@ -2322,25 +2651,31 @@ app.whenReady().then(async () => {
     if (!command) {
       throw new Error("Command is required");
     }
+    nivaPresence.noteInteraction(payload?.source === "voice" ? "voice" : "chat");
+    const presenceTaskId = randomUUID();
+    nivaPresence.observeTask({ id: presenceTaskId, status: "running", title: command });
+    try {
+      const response = await fetch(`${backendUrl.replace(/\/$/, "")}/os/run`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          command,
+          checkpoint: Boolean(payload?.checkpoint),
+          context: payload?.context || {},
+          source: "desktop-app",
+        }),
+      });
 
-    const response = await fetch(`${backendUrl.replace(/\/$/, "")}/os/run`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        command,
-        checkpoint: Boolean(payload?.checkpoint),
-        context: payload?.context || {},
-        source: "desktop-app",
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`NIVA backend returned ${response.status}`);
+      if (!response.ok) throw new Error(`NIVA backend returned ${response.status}`);
+      const result = await response.json();
+      nivaPresence.observeTask({ id: presenceTaskId, status: "completed", title: command });
+      return result;
+    } catch (error) {
+      nivaPresence.observeTask({ id: presenceTaskId, status: "failed", title: command });
+      throw error;
     }
-
-    return response.json();
   });
 
   ipcMain.handle("niva:list-approvals", async () => {
@@ -2387,7 +2722,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle("niva:browser-action", async (_event, payload) => {
-    const standalone = ["browser.inspect_context", "browser.tabs", "browser.active_tab"].includes(payload?.type) || String(payload?.type).startsWith("browser.media_");
+    const {standalone,readOnly,needsTarget} = browserActionPolicy(payload?.type);
     const runId = String(payload?.input?.runId || (standalone ? randomUUID() : ""));
     if (!runId) throw new Error("Browser actions require an execution ID");
     if (new EffectReceipts(path.join(app.getPath("userData"), "effect-receipts")).has({ cancelledRun: runId })) throw new Error("Browser run was cancelled");
@@ -2404,7 +2739,9 @@ app.whenReady().then(async () => {
       browserRuns.set(runId, run);
     }
     if (run.cancelled) throw new Error("Browser run cancelled");
-    const readOnly = ["browser.inspect_context", "browser.tabs", "browser.active_tab"].includes(payload.type);
+    if (payload?.type === "browser.presentation_step" && !run.target) {
+      run.target = await browserTarget("Google Chrome");
+    }
     const receipt = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
     if (!readOnly && run.receipts.has(receipt)) throw new Error("Repeated browser effect blocked; inspect state before retrying");
     if (!readOnly) {
@@ -2412,15 +2749,20 @@ app.whenReady().then(async () => {
       run.receipts.add(receipt);
     }
     const target = run.ownedTarget || payload.input?.expectedTarget;
-    const needsTarget = !readOnly && !["browser.navigate_to_url", "browser.open_url"].includes(payload.type) && !String(payload.type).startsWith("browser.media_");
     if (needsTarget && !target) throw new Error("No pinned browser target; focus the intended tab and submit again");
-    if (target && needsTarget) {
+    if (target && (needsTarget || payload.type === "browser.inspect_context")) {
       const current = await browserTarget(target.browserApp);
       if (JSON.stringify(current) !== JSON.stringify(target)) throw new Error("Browser target changed; submit again");
       run.target = current;
     }
     try {
-      return await browserRunContext.run(run, () => executeBrowserAction(payload));
+      const result = await browserRunContext.run(run, () => executeBrowserAction(payload));
+      componentHealth.browser = { ok: result?.ok !== false, failures: result?.ok === false ? componentHealth.browser.failures + 1 : 0, checkedAt: Date.now() };
+      return result;
+    } catch (error) {
+      componentHealth.browser = { ok: false, failures: componentHealth.browser.failures + 1, checkedAt: Date.now(),
+        message: String(error?.message || error).slice(0, 300) };
+      throw error;
     } finally {
       if (standalone && !payload.input?.runId) browserRuns.delete(runId);
     }
@@ -2475,6 +2817,26 @@ app.whenReady().then(async () => {
     if (current === "denied" || current === "restricted") return false;
     return systemPreferences.askForMediaAccess(requested);
   });
+  ipcMain.handle("niva:context-permission-status", () => contextPermissionSnapshot({
+    platform: process.platform,
+    systemPreferences,
+    enabled: contextAwarenessEnabled,
+    setupComplete: contextSetupComplete,
+  }));
+  ipcMain.handle("niva:open-context-permission", async (_event, kind) => {
+    const url = contextSettingsLink(kind);
+    if (!url || process.platform !== "darwin") return { ok: false };
+    await shell.openExternal(url);
+    return { ok: true };
+  });
+  ipcMain.handle("niva:complete-context-setup", () => {
+    contextSetupComplete = true;
+    contextAwarenessEnabled = true;
+    contextAwarenessEpoch += 1;
+    saveDesktopPreferences();
+    void pollDesktopContext();
+    return contextPermissionSnapshot({ platform: process.platform, systemPreferences, enabled: true, setupComplete: true });
+  });
 
   ipcMain.handle("niva:confirm-microphone-disable", confirmMicrophoneDisable);
 
@@ -2486,6 +2848,41 @@ app.whenReady().then(async () => {
     const options = { ...(payload || {}), title: payload?.title || "NIVA Voice" };
     return speak(payload?.text, options);
   });
+  ipcMain.handle("niva:naturalize-speech", (_event, text) => compactSpeechText(String(text || "").slice(0, 3000)).slice(0,3000));
+  ipcMain.handle("niva:speak-local", (_event, text) => {
+    if (speechOutputMuted || doNotDisturbEnabled) return {ok:false,skipped:true};
+    return localSpeechOutput.speak(text);
+  });
+  ipcMain.handle('niva:render-speech',(_event,text)=>{
+    if(speechOutputMuted||doNotDisturbEnabled)return {ok:false,cancelled:true};
+    return speechRenderer.render(text);
+  });
+  ipcMain.handle('niva:startup-greeting',async(event,payload)=>{
+    if(process.platform!=='darwin'||!app.isPackaged||isQuitting||!mainWindow||event.sender!==mainWindow.webContents||event.senderFrame!==event.sender.mainFrame)return {ok:false,reason:'unavailable'};
+    const {bootIdentifier,claimStartupGreeting}=require('./startup-greeting');
+    if(payload?.busy!==false)return {ok:false,reason:'busy'};
+    const raw=await new Promise(resolve=>execFile('/usr/sbin/sysctl',['-n','kern.boottime'],{timeout:2000,maxBuffer:2048},(error,stdout)=>resolve(error?'':stdout)));
+    const allowed=payload?.enabled===true&&payload?.busy===false&&!speechOutputMuted&&!doNotDisturbEnabled&&!isQuitting;
+    return claimStartupGreeting(path.join(app.getPath('userData'),'startup-greetings'),bootIdentifier(raw),allowed);
+  });
+  ipcMain.handle('niva:settle-startup-greeting',async(event,payload)=>{
+    if(process.platform!=='darwin'||!app.isPackaged||!mainWindow||event.sender!==mainWindow.webContents||event.senderFrame!==event.sender.mainFrame||!['started','not-started'].includes(payload?.status))return {ok:false};
+    const {bootIdentifier,settleStartupGreeting}=require('./startup-greeting');
+    const raw=await new Promise(resolve=>execFile('/usr/sbin/sysctl',['-n','kern.boottime'],{timeout:2000,maxBuffer:2048},(error,stdout)=>resolve(error?'':stdout)));
+    return settleStartupGreeting(path.join(app.getPath('userData'),'startup-greetings'),bootIdentifier(raw),payload?.lease,payload.status==='started');
+  });
+  ipcMain.handle("niva:undo-volume", async (_event, scope) => volumeUndo.undo(String(scope).slice(0,150),
+    async () => Number(await runAppleScript("return output volume of (get volume settings)")),
+    async value => runAppleScript(`set volume output volume ${value}`)));
+  ipcMain.handle("niva:display-control", (_event, action) => require('./display-control').controlDisplay(action));
+  ipcMain.handle("niva:notify-task", (_event, text) => {
+    if (doNotDisturbEnabled) return {ok:false};
+    new Notification({title:"NIVA · ผลงาน",body:String(text).slice(0,500)}).show();return {ok:true};
+  });
+  ipcMain.handle("niva:inspect-two-tabs", async () => {
+    const epoch=contextAwarenessEpoch;
+    return require("./two-tabs").inspectTwoTabs(runAppleScript,()=>contextAwarenessEnabled&&epoch===contextAwarenessEpoch);
+  });
   ipcMain.handle("niva:set-speech-muted", (_event, muted) => setSpeechOutputMuted(muted));
   ipcMain.handle("niva:stop-speaking", () => stopSpeaking());
   ipcMain.handle("niva:voice-diagnostic", (_event, payload) => writeVoiceDiagnostic(payload));
@@ -2494,7 +2891,13 @@ app.whenReady().then(async () => {
   ipcMain.handle("niva:system-temperature", () => readSystemTemperature());
   ipcMain.handle("niva:suppress-full-charge-nag", () => suppressFullChargeNag());
   ipcMain.handle("niva:set-low-power-mode", (_event, enabled) => setLowPowerMode(enabled));
-  ipcMain.handle("niva:list-reminders", () => readReminders());
+  ipcMain.handle("niva:list-reminders", () => readReminders(true));
+  ipcMain.handle("niva:ack-reminder-speech", (_event,payload) => {
+    const items=readReminders(true);
+    const updated=require('./reminder-policy').acknowledgeReminder(items,String(payload?.id||''),String(payload?.deliveryId||''),payload?.spoken===true);
+    if(updated)writeReminders(items);
+    return {ok:updated};
+  });
   ipcMain.handle("niva:create-reminder", (_event, payload) => createReminder(payload));
   ipcMain.handle("niva:cancel-reminder", (_event, id) => {
     const reminders = readReminders();
@@ -2505,6 +2908,7 @@ app.whenReady().then(async () => {
     return reminder;
   });
   ipcMain.handle("niva:report-presence", (_event, payload) => reportPresence(payload));
+  ipcMain.handle("niva:presence-status", () => presenceSnapshot());
   ipcMain.handle("niva:get-dnd", () => ({ enabled: doNotDisturbEnabled }));
   ipcMain.handle("niva:set-dnd", (_event, enabled) => setDoNotDisturb(enabled));
   ipcMain.handle("niva:biometric-list", () => readBiometricProfiles().map(({ embedding, ...profile }) => profile));
@@ -2515,15 +2919,44 @@ app.whenReady().then(async () => {
     return { ok: true };
   });
   ipcMain.handle("niva:desktop-context", () => readDesktopContext());
+  ipcMain.handle("niva:document-context", async (_event, appName) => {
+    if (process.platform !== "darwin") return { available: false, error: "ตัวเชื่อมนี้รองรับ macOS" };
+    const epoch = contextAwarenessEpoch;
+    return require("./document-context").inspectDocumentContext((script) => new Promise((resolve, reject) => {
+      execFile("osascript", ["-e", script], { timeout: 3000, maxBuffer: 64 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    }), appName, () => contextAwarenessEnabled && epoch === contextAwarenessEpoch);
+  });
+  ipcMain.handle("niva:context-inventory", async (_event,query) => {
+    if (process.platform !== "darwin") return { available: false, limitations: ["Platform inventory is not implemented."] };
+    const epoch = contextAwarenessEpoch;
+    return collectContextInventory((script) => new Promise((resolve, reject) => {
+      execFile("osascript", ["-e", script], { timeout: 2000, maxBuffer: 256 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    }), () => contextAwarenessEnabled && epoch === contextAwarenessEpoch,
+      query&&['apps','tabs'].includes(query.kind)?{kind:query.kind,browser:['Google Chrome','Microsoft Edge','Brave Browser','Safari','Firefox'].includes(query.browser)?query.browser:undefined}:{});
+  });
+  ipcMain.handle("niva:voice-media-duck", () => voiceMediaDuck.begin());
+  ipcMain.handle("niva:voice-media-restore", (_event, lease) => typeof lease === "string" ? voiceMediaDuck.end(lease) : {ok:false});
   ipcMain.handle("niva:context-awareness", (_event, enabled) => {
     contextAwarenessEpoch += 1;
     contextAwarenessEnabled = enabled === true;
     lastOwnerContext = null;
     lastDesktopContext = "";
     if (contextAwarenessEnabled) void pollDesktopContext();
+    saveDesktopPreferences();
     return { enabled: contextAwarenessEnabled };
   });
-  ipcMain.handle("niva:routine-status", () => routineStatus());
+  ipcMain.handle("niva:routine-status", () => completeRoutineStatus());
+  ipcMain.handle("niva:routine-memory-clear", async () => {
+    const local = routineMemory.clear();
+    try {
+      await fetch(`${backendUrl.replace(/\/$/, "")}/os/activity/routine`, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(3000),
+      });
+    } catch { /* Local deletion still succeeds while the backend is restarting. */ }
+    return local;
+  });
+  ipcMain.handle("niva:assistant-snapshot", () => assistantSnapshot());
   ipcMain.handle("niva:list-daily-plans", () => readDailyPlans());
   ipcMain.handle("niva:create-daily-plan", (_event, payload) => createDailyPlan(payload));
   ipcMain.handle("niva:morning-briefing", () => speakMorningBriefing());
@@ -2547,17 +2980,28 @@ app.whenReady().then(async () => {
     const isLocalRenderer = pageUrl.startsWith("file://") || pageUrl.startsWith("http://127.0.0.1") || pageUrl.startsWith("http://localhost");
     return isLocalRenderer && ["media", "microphone", "camera", "geolocation"].includes(permission);
   });
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = details.webContentsId === mainWindow?.webContents.id
+      ? backendHeaders(details.url, backendUrl, apiTokenPath, details.requestHeaders)
+      : details.requestHeaders;
+    callback({ requestHeaders: headers });
+  });
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     const headers = { ...details.responseHeaders };
     if (details.url.startsWith("file://") || details.url.startsWith("http://127.0.0.1") || details.url.startsWith("http://localhost")) {
       headers["Content-Security-Policy"] = [
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        `default-src 'self'; script-src 'self' 'unsafe-inline' https://api.longdo.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tilecache.rainviewer.com https://tile.openstreetmap.org https://*.longdo.com; media-src 'self' blob:; connect-src 'self' ${new URL(backendUrl).origin} https://api.rainviewer.com https://*.longdo.com; font-src 'self' data:; frame-src 'self' about:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
       ];
     }
     callback({ responseHeaders: headers });
   });
 
-  await ensureLocalBackend();
+  await ensureBackendRunning();
+  startBackendWatchdog();
+  // Keep the assistant and its local backend alive when the window is hidden
+  // or the display is off. This intentionally does not prevent Mac system sleep.
+  setBackgroundAssistantState(backgroundAssistantEnabled);
+  await applyLoginStartup();
   createTray();
   await createWindow();
   startAwarenessServices();
@@ -2567,7 +3011,7 @@ app.whenReady().then(async () => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
-    }
+    } else showMainWindow();
   });
 });
 
@@ -2577,8 +3021,16 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("before-quit", () => {
+let voiceMediaQuitReady = false;
+app.on("before-quit", (event) => {
+  speechRenderer.stop();
   isQuitting = true;
+  if (!voiceMediaQuitReady) {
+    event.preventDefault();
+    void Promise.race([voiceMediaDuck.close(), new Promise(resolve => setTimeout(resolve, 3000))])
+      .catch(() => {}).finally(() => { voiceMediaQuitReady = true; app.quit(); });
+    return;
+  }
   globalShortcut.unregisterAll();
   if (backgroundBlockerId !== null && powerSaveBlocker.isStarted(backgroundBlockerId)) {
     powerSaveBlocker.stop(backgroundBlockerId);
@@ -2592,4 +3044,5 @@ app.on("before-quit", () => {
   if (socialNotificationTimer) clearInterval(socialNotificationTimer);
   if (environmentalAlertTimer) clearInterval(environmentalAlertTimer);
   if (environmentalHazardTimer) clearInterval(environmentalHazardTimer);
+  if (backendWatchdogTimer) clearInterval(backendWatchdogTimer);
 });

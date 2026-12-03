@@ -1,4 +1,15 @@
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:8000";
+
+async function fetch(url, init = {}) {
+  const target = new URL(String(url));
+  const { backendUrl } = await chrome.storage.sync.get(["backendUrl"]);
+  const local = target.origin === new URL(backendUrl || DEFAULT_BACKEND_URL).origin &&
+    target.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname);
+  const { apiToken } = local ? await chrome.storage.local.get(["apiToken"]) : {};
+  return globalThis.fetch(url, { ...init, ...(local ? { redirect: "error" } : {}), headers: {
+    ...init.headers, ...(apiToken ? { "X-NIVA-API-Token": apiToken } : {}),
+  } });
+}
 const DEFAULT_LOCAL_PREFS = {
   hideLauncherWhenOpen: true,
   voiceReplies: true,

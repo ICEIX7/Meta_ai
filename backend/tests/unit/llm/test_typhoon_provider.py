@@ -31,6 +31,7 @@ class FakeClient:
     def __init__(
         self,
         timeout,
+        **kwargs,
     ):
         self.timeout = timeout
 

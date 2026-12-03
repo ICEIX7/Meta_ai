@@ -58,20 +58,29 @@ class MultilingualEmbeddingService:
         if settings.memory_embedding_provider == "sentence_transformers":
             try:
                 from sentence_transformers import SentenceTransformer
-                self._model = SentenceTransformer(settings.memory_embedding_model)
-            except (ImportError, OSError):
+                self._model = SentenceTransformer(settings.memory_embedding_model, local_files_only=True, trust_remote_code=False)
+            except (ImportError, OSError, ValueError, TypeError):
                 self._model = None
 
     @lru_cache(maxsize=2048)
     def embed(self, value: str) -> tuple[float, ...]:
         if self._model is not None:
-            vector = self._model.encode(value, normalize_embeddings=True)
-            return tuple(float(item) for item in vector)
+            try:
+                vector = self._model.encode(value, normalize_embeddings=True)
+                result = tuple(float(item) for item in vector)
+                if result and all(math.isfinite(item) for item in result):
+                    return result
+            except (ValueError, TypeError, RuntimeError):
+                pass
+            self._model = None
+            self.embed.cache_clear()
         return self._hashed_embedding(value)
 
     def similarity(self, left: str, right: str) -> float:
         a = self.embed(normalize_text(left))
         b = self.embed(normalize_text(right))
+        if len(a) != len(b):
+            return 0.0
         return max(0.0, sum(x * y for x, y in zip(a, b)))
 
     def _hashed_embedding(self, value: str) -> tuple[float, ...]:
@@ -86,6 +95,36 @@ class MultilingualEmbeddingService:
             vector[index] += -1.0 if digest[0] & 1 else 1.0
         norm = math.sqrt(sum(item * item for item in vector)) or 1.0
         return tuple(item / norm for item in vector)
+
+
+class LocalReranker:
+    """Bounded, opt-in cross-encoder ranking without downloads or remote code."""
+
+    def __init__(self):
+        self._model = None
+        self._attempted = False
+
+    def scores(self, query: str, documents: list[str]) -> list[float] | None:
+        if not settings.retrieval_reranker_model or not documents:
+            return None
+        if not self._attempted:
+            self._attempted = True
+            try:
+                from sentence_transformers import CrossEncoder
+                self._model = CrossEncoder(settings.retrieval_reranker_model, local_files_only=True, trust_remote_code=False, max_length=512)
+            except (ImportError, OSError, ValueError, TypeError):
+                return None
+        if self._model is None:
+            return None
+        try:
+            bounded = documents[:settings.retrieval_candidate_limit]
+            scores = [float(value) for value in self._model.predict([(query[:2000], doc[:4000]) for doc in bounded], batch_size=4)]
+            return scores if len(scores) == len(bounded) and all(math.isfinite(score) for score in scores) else None
+        except (ValueError, TypeError, RuntimeError):
+            return None
+
+
+reranker = LocalReranker()
 
 
 def keyword_score(query: str, document: str) -> float:

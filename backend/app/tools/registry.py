@@ -38,5 +38,21 @@ class ToolRegistry:
 
         return result
 
+    def catalog(self):
+        """Registration is not a connectivity or authorization check."""
+        result = []
+        for name, tool in self.tools.items():
+            schema = getattr(tool, "schema", {}) or {}
+            actions = schema.get("properties", {}).get("action", {}).get("enum", [])
+            result.append({
+                "name": name, "capability": getattr(tool, "capability", ""),
+                "description": getattr(tool, "description", ""),
+                "input_schema": schema, "declared_actions": actions,
+                "readiness": "registered_not_connection_verified",
+                "authorization": "executor_policy_and_owner_approval_still_required",
+                "verification": "inspect_action_postconditions_not_confidence",
+            })
+        return result
+
 
 tool_registry = ToolRegistry()

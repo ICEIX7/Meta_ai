@@ -33,3 +33,22 @@ test("includes cloud movement and the forecast clock time", () => {
   assert.match(message, /เมฆต่ำกำลังเคลื่อนไปทางทิศตะวันออก/);
   assert.match(message, /22:00/);
 });
+
+test("eight rain and dry patterns preserve place, time, facts and source", () => {
+  for (const rainExpected of [true, false]) {
+    const variants = Array.from({ length: 8 }, (_, variant) => composeWeatherSpeech({ ...base, rainExpected, variant }));
+    assert.equal(new Set(variants).size, 8);
+    for (const text of variants) {
+      for (const fact of ['กรุงเทพฯ', '20:00', '27 องศา', '22:00', 'Windy', 'แบบจำลอง']) assert.ok(text.includes(fact));
+      assert.ok(!text.includes('undefined'));
+    }
+  }
+});
+
+test("heat advice needs a finite numeric temperature and invalid variants remain usable", () => {
+  assert.match(composeWeatherSpeech({ ...base, temperature: 36 }), /เตรียมน้ำ/);
+  for (const temperature of [null, undefined, NaN, 27]) {
+    assert.doesNotMatch(composeWeatherSpeech({ ...base, temperature }), /เตรียมน้ำ/);
+  }
+  for (const variant of [Infinity, NaN, -1.2]) assert.equal(typeof composeWeatherSpeech({ ...base, variant }), 'string');
+});

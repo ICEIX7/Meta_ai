@@ -3,6 +3,80 @@ import pytest
 from app.intent.router import IntentRouter
 
 
+def test_skip_youtube_ad_is_distinct_from_next_track():
+    result = IntentRouter().route('นีว่าช่วยข้ามโฆษณาให้หน่อย')
+    assert result.actions[0].type == 'browser.media_skip_ad'
+    assert result.should_use_llm is False
+
+
+@pytest.mark.parametrize('command', ['งั้นนีว่าช่วยหาข้อมูลเรื่อง PCB ให้หน่อย', 'นี่ว่าช่วยหาข้อมูลเรื่อง PCB ให้หน่อย'])
+def test_thai_research_request_routes_to_google(command):
+    intent = IntentRouter().route(command)
+    assert intent.intent == 'browser_search'
+    assert intent.actions[0].input['platform'] == 'google'
+    assert intent.actions[0].input['query'] == 'PCB'
+
+
+@pytest.mark.parametrize('command', ['สุ่มเพลงฮิตมา สุ่มเพลงฮิตมาเลย', 'สุ่มเพลงฮิต',
+    'เปิดเพลงฮิตยอดนิยมให้หน่อย', 'นีว่าสุ่มเพลงยอดนิยมมาเลย', 'เปิดเพลงยอดนิยม'])
+def test_random_hits_are_categories_not_literal_song_titles(command):
+    intent=IntentRouter().route(command)
+    assert intent.intent=='open_url'
+    action=intent.actions[0].input
+    assert action['musicRequest'] is True
+    assert action['genericMusicRequest'] is True
+    assert action['query']=='เพลงฮิต'
+    assert action['autoPlayFirst'] is True
+
+
+def test_specific_popular_song_title_keeps_artist_and_title_matching():
+    intent=IntentRouter().route('เปิดเพลง Popular ของ The Weeknd')
+    assert intent.actions[0].input['genericMusicRequest'] is False
+    assert 'Popular' in intent.actions[0].input['query']
+
+
+@pytest.mark.parametrize('command,action',[
+ ('เปลี่ยนเพลงหน้านะครับ น้อง Test merna','browser.media_next'),
+ ('เปลี่ยนเพลงหน้าจะครับ น้อง Test merna','browser.media_next'),
+ ('นีว่า เพลงถัดไป','browser.media_next'),
+ ('ข้ามเพลงให้หน่อย','browser.media_next'),
+ ('เปลี่ยนเพลงก่อนหน้า','browser.media_previous'),
+ ('next song Test merna','browser.media_next'),
+ ('previous track','browser.media_previous'),
+])
+def test_track_transport_precedes_incidental_code_keywords(command,action):
+    intent=IntentRouter().route(command)
+    assert intent.intent=='browser_control'
+    assert intent.actions[0].type==action
+    assert not intent.should_use_llm
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("อยากฟังเพลงลอสตา", "Lost Stars"),
+    ("เปิดเพลง Lost Stars ให้หน่อย", "Lost Stars"),
+    ("ในว่าเปิดเพลงลอสตาให้หน่อย", "Lost Stars"),
+    ("นีว่าช่วยเปิดเพลง loststars ให้หน่อย", "Lost Stars"),
+    ("play song Coldplay", "Coldplay"),
+    ("play song Openhearted", "Openhearted"),
+    ("เปิดเพลง The Scientist", "The Scientist"),
+    ("play song Songbird", "Songbird"),
+    ("เปิดเพลง Cool for the Summer", "Cool for the Summer"),
+])
+def test_music_queries_preserve_english_titles_and_confirmed_spelling(command, expected):
+    assert IntentRouter()._music_query(command) == expected
+
+
+@pytest.mark.parametrize("command", ["นีว่าช่วยทำสไลด์ใน Canva ให้หน่อย", "ช่วยทำสไลด์ในฉันว่าให้หน่อย", "create presentation about farming", "แก้สไลด์เรื่องฟาร์ม"])
+def test_presentation_authoring_is_not_casual_chat_or_navigation(command):
+    result = IntentRouter().route(command)
+    assert result.intent == "presentation_task"
+    assert result.actions == []
+
+
+def test_opening_canva_is_not_presentation_authoring():
+    assert IntentRouter()._route_presentation("เปิด Canva ให้หน่อย") is None
+
+
 def test_intent_router_opens_youtube_alias():
     intent = IntentRouter().route("ช่วยเปิด yt หน่อย")
 
@@ -88,6 +162,72 @@ def test_intent_router_marks_generic_music_request_for_random_selection():
     assert intent.actions[0].input["genericMusicRequest"] is True
 
 
+@pytest.mark.parametrize("command", [
+    "มีเพลงอะไรน่าฟังบ้างแนะนำหน่อย",
+    "ตอนนี้เพลงไหนกำลังนิยม",
+    "เพลงฮิตช่วงนี้มีอะไรบ้าง",
+])
+def test_current_music_recommendation_researches_without_starting_playback(command):
+    intent = IntentRouter().route(command)
+
+    assert intent.intent == "question"
+    assert intent.should_use_llm is True
+    assert intent.actions == []
+
+
+@pytest.mark.parametrize("command", [
+    "วันนี้ควรอ่านหนังสือหรือฟังเพลงดีละช่วยคิดหน่อย",
+    "ระหว่างอ่านหนังสือกับฟังเพลงทำอะไรดี",
+    "ช่วยคิดหน่อยว่าควรกินข้าวหรือกินขนม",
+    "เปิด Chrome หรือ Safari ดี",
+    "ควรนั่งรถไฟหรือรถเมล์สะดวกกว่า",
+    "ระหว่างออกกำลังกายกับพักผ่อนเลือกอะไรดี",
+    "ซื้อเครื่องใหม่หรืออัปเกรดเครื่องเดิมอันไหนคุ้มกว่า",
+    "should I read a book or listen to music",
+    "between Chrome and Safari which is better",
+])
+def test_everyday_choice_is_conversation_even_when_an_option_mentions_music(command):
+    intent = IntentRouter().route(command)
+
+    assert intent.intent == "question"
+    assert intent.actions == []
+    assert intent.should_use_llm is True
+
+
+@pytest.mark.parametrize("command", ["เปิดเพลงให้หน่อย", "ปิดเพลงหรือวิดีโอ", "ซื้อขนมให้หน่อย", "เปิด Chrome แล้วเปิด Safari"])
+def test_everyday_choice_does_not_capture_executable_commands(command):
+    from app.intent.understanding import everyday_choice_request
+    assert not everyday_choice_request(command)
+
+
+@pytest.mark.parametrize("command", [
+    "เปิด Chrome หรือ Safari ให้หน่อย",
+    "ลบไฟล์เก่าหรือไฟล์ใหม่",
+    "ซื้อเค้กหรือขนมให้หน่อย",
+])
+def test_ambiguous_action_with_multiple_targets_requires_one_choice(command):
+    from app.intent.understanding import clarification_for_action
+    clarification = clarification_for_action(command)
+    assert clarification is not None
+    assert "ยังไม่ได้ลงมือทำ" in clarification
+
+
+@pytest.mark.parametrize('command',['นี่ว่าหาเพลงให้หน่อย','นี่ว่า หาเพลงให้หน่อย','นีว่าช่วยหาเพลงให้หน่อย','ช่วยนี่ว่าค้นหาเพลงให้หน่อย','ค้นหาเพลงให้หน่อย'])
+def test_music_search_with_wake_variant_never_falls_into_voice_reasoning(command):
+    intent=IntentRouter().route(command,source='voice')
+    assert intent.intent=='open_url'
+    assert intent.should_use_llm is False
+    assert intent.actions[0].input['query']=='เพลงฮิต'
+    assert intent.actions[0].input['musicRequest'] is True
+    assert intent.actions[0].input['autoPlayFirst'] is False
+
+
+def test_music_search_keeps_the_named_title_after_wake_prefix():
+    intent=IntentRouter().route('นี่ว่าหาเพลง Lost Stars ให้หน่อย',source='voice')
+    assert intent.actions[0].input['query']=='Lost Stars'
+    assert intent.should_use_llm is False
+
+
 def test_intent_router_cleans_casual_music_picker_words():
     intent = IntentRouter().route("เปิดเพลงของ theweekend ให้หน่อยเอาสักเพลงอะไรก็ได้")
 
@@ -95,6 +235,43 @@ def test_intent_router_cleans_casual_music_picker_words():
     assert intent.target == "https://www.youtube.com/results?search_query=theweekend+official+music+video"
     assert intent.actions[0].input["query"] == "theweekend"
     assert intent.actions[0].input["autoPlayFirst"] is True
+
+
+@pytest.mark.parametrize("command", [
+    "นี่ว่าเปิด YouTube ให้หน่อย เพลงอะไรก็ได้",
+    "นีว่าเปิดยูทูปเพลงอะไรก็ได้",
+    "play any song on youtube",
+])
+def test_platform_before_generic_music_is_not_a_song_title(command):
+    intent = IntentRouter().route(command)
+    assert intent.actions[0].input["query"] == "เพลงฮิต"
+    assert intent.actions[0].input["genericMusicRequest"] is True
+    assert intent.actions[0].input["platform"] == "youtube"
+
+
+def test_platform_destination_preserves_named_song():
+    intent = IntentRouter().route("นีว่าเปิด YouTube เพลง Lost Stars ให้หน่อย")
+    assert intent.actions[0].input["query"] == "Lost Stars"
+    assert intent.actions[0].input["genericMusicRequest"] is False
+
+
+@pytest.mark.parametrize("command", [
+    "นี่ว่าเปิดเพลงของ เคตตี้เพอรี่หน่อย นี่ว่า",
+    "นีว่าเปิดเพลงของ เคที เพอร์รี ให้หน่อย",
+    "play songs by Katy Perry",
+])
+def test_artist_request_canonicalizes_transliteration_without_trailing_wake(command):
+    action = IntentRouter().route(command).actions[0]
+    assert action.input["query"] == "Katy Perry"
+    assert action.input["musicRequestKind"] == "artist"
+    assert action.input["genericMusicRequest"] is False
+
+
+def test_unknown_artist_and_title_are_not_guessed_or_globally_rewritten():
+    router = IntentRouter()
+    assert router.route("เปิดเพลงของ วงใหม่ หน่อย นีว่า").actions[0].input["query"] == "วงใหม่"
+    assert router.route("เปิดเพลง เคที เพอร์รี").actions[0].input["query"] == "เคที เพอร์รี"
+    assert router.route("เปิดเพลง รักนีว่า").actions[0].input["query"] == "รักนีว่า"
 
 
 def test_intent_router_searches_music_on_requested_platform():
@@ -143,6 +320,24 @@ def test_intent_router_uses_google_when_search_destination_is_missing():
     assert intent.actions[0].input["platform"] == "google"
     assert intent.actions[0].input["query"] == "valorant"
     assert "google.com/search" in intent.actions[0].input["url"]
+
+
+@pytest.mark.parametrize('command',[
+    'หาอะไรเล่นดีกว่า ไม่เรอตัวเบอร์','หาอะไรเล่นดีกว่า','นี่ว่าหาอะไรทำดี',
+    'หาอะไรดูหน่อย','find something fun to do',
+])
+@pytest.mark.parametrize('source',['text','voice'])
+def test_vague_leisure_ideas_never_authorize_browser_navigation(command,source):
+    intent=IntentRouter().route(command,source=source,context={'url':'https://www.google.com'})
+    assert intent.intent=='question'
+    assert intent.actions==[]
+
+
+@pytest.mark.parametrize('command',['ค้นหาเกมเล่นใน Google','หาอะไรเล่นใน Google','หา valorant ให้หน่อย','หาเพลง Lost Stars ให้หน่อย'])
+def test_explicit_web_or_named_searches_are_not_suppressed(command):
+    intent=IntentRouter().route(command)
+    assert intent.intent in {'browser_search','open_url'}
+    assert intent.actions
 
 
 @pytest.mark.parametrize("command", ["มาหาแล้ว", "เรามีเขากันเลย", "ตามหาแล้วเจอ"])
@@ -258,12 +453,55 @@ def test_weather_words_inside_coding_request_do_not_steal_the_route():
     assert intent.matched_rule == "coding"
 
 
+@pytest.mark.parametrize("command", ["นีว่าตรวจโค้ดดิ", "เช็กโค้ดสิ", "ช่วยดูโค้ดให้หน่อย"])
+def test_short_spoken_code_review_routes_to_coding(command):
+    intent = IntentRouter().route(command)
+    assert intent.intent == "coding_task"
+    assert intent.actions[0].type == "coding.inspect"
+
+
 def test_intent_router_routes_desktop_app_with_approval():
     intent = IntentRouter().route("เปิดโปรแกรม chrome")
 
     assert intent.intent == "desktop_app"
     assert intent.actions[0].type == "desktop.open_app"
     assert intent.actions[0].requires_approval is True
+
+
+@pytest.mark.parametrize("command", [
+    "ปิดโปรแกรมทั้งหมดในเครื่อง",
+    "ปิดทุกโปรแกรม",
+    "ช่วยปิดแอปทั้งหมดที่เปิดอยู่",
+    "นีว่าปิดโปรแกรมทั้งหมดในเครื่อง",
+    "นี่ว่าช่วยปิดทุกแอพให้หน่อย",
+    "งั้นเคลียร์แอปที่เปิดอยู่ให้หมด",
+    "ออกจากทุกโปรแกรมเลย",
+    "ปิดให้หมดเลย",
+    "ปิดทุกอย่างบนเครื่อง",
+    "จบการทำงานของโปรแกรมทุกตัว",
+    "หยุดการทำงานแอปทั้งหมด",
+    "close all apps",
+    "quit every application",
+    "terminate all programs",
+])
+def test_close_all_apps_is_a_distinct_desktop_action(command):
+    intent = IntentRouter().route(command)
+    assert intent.intent == "desktop_app"
+    assert intent.actions[0].type == "desktop.close_all_apps"
+    assert intent.actions[0].input["exclude"] == ["NIVA", "Finder", "system"]
+    assert intent.actions[0].requires_approval is True
+
+
+@pytest.mark.parametrize("command", [
+    "ปิดเสียงทั้งหมด",
+    "ปิดไมค์ให้หมด",
+    "ปิดเพลงทั้งหมด",
+    "ปิดแท็บทั้งหมด",
+    "ปิดกล้องทั้งหมด",
+    "ปิดหน้าจอ",
+])
+def test_close_all_apps_does_not_capture_other_close_controls(command):
+    assert IntentRouter._is_close_all_desktop_command(command) is False
 
 
 def test_intent_router_keeps_explicit_app_and_website_destinations_separate():
@@ -339,6 +577,24 @@ def test_intent_router_routes_medical_question_with_reference_action():
     assert intent.actions[0].input["purpose"] == "medical_references"
 
 
+def test_intent_router_keeps_health_comparison_on_recent_everyday_choices():
+    context = {"request": {"conversation": [
+        {"role": "user", "content": "ช่วยคิดหน่อยระหว่างเลย์กับเค้กเอาอะไรดี"},
+        {"role": "assistant", "content": "หิวตอนนี้เลือกเลย์ ถ้าอยากของหวานเลือกเค้ก"},
+    ]}}
+    intent = IntentRouter().route("แล้วอันไหนมีผลดีต่อสุขภาพมากกว่า", context=context)
+
+    assert intent.intent == "question"
+    assert intent.actions == []
+
+
+@pytest.mark.parametrize("command", ["ลมพิษคืออะไร", "และโลก อ่าลมพิษคืออะไร", "ลม พิษคืออะไร", "what are hives", "urticaria คืออะไร"])
+def test_hives_routes_to_medical_including_spoken_filler(command):
+    intent = IntentRouter().route(command)
+    assert intent.intent == "medical_reference"
+    assert intent.actions[0].input["url"] == "https://www.nhs.uk/conditions/hives/"
+
+
 def test_intent_router_uses_direct_authoritative_cough_reference():
     intent = IntentRouter().route("มีอาการไอทำยังไงได้บ้าง")
 
@@ -376,6 +632,13 @@ def test_intent_router_reduces_active_browser_media_volume():
     assert intent.actions[0].input["volume"] == 25
 
 
+def test_current_song_reference_reads_live_player_before_answering():
+    intent = IntentRouter().route("ขอเนื้อเพลงที่เปิดอยู่หน่อย")
+    assert intent.intent == "browser_control"
+    assert intent.should_use_llm is True
+    assert intent.actions[0].type == "browser.media_status"
+
+
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
@@ -409,6 +672,34 @@ def test_intent_router_pauses_and_resumes_browser_music():
     assert paused.actions[0].type == "browser.media_pause"
     assert resumed.intent == "browser_control"
     assert resumed.actions[0].type == "browser.media_play"
+
+
+@pytest.mark.parametrize("command", [
+    "เปลี่ยนเพลงอื่น",
+    "เอาเพลงใหม่",
+    "เปิดเพลงแล้วเปลี่ยนเพลงอื่น",
+    "เปิดเพลงและเปลี่ยนเพลงอื่น",
+    "นีว่า เปลี่ยนเป็นเพลงอื่นให้หน่อย",
+])
+def test_music_other_means_next_track_not_a_literal_title(command):
+    routed = IntentRouter().route(command)
+
+    assert routed.intent == "browser_control"
+    assert routed.actions[0].type == "browser.media_next"
+    assert routed.should_use_llm is False
+
+
+def test_short_spoken_volume_commands_do_not_require_site_or_tab_names():
+    from app.ai_os.service import AIOSService
+    for command, delta in [("เบาหน่อย", -10), ("นีว่าเบาลงอีกนิด", -10), ("ดังหน่อย", 10), ("ช่วยดังขึ้นอีกนิดครับ", 10)]:
+        intent = IntentRouter().route(command)
+        assert intent.intent == "browser_control"
+        assert intent.actions[0].type == "browser.media_volume"
+        assert intent.actions[0].input == {"delta": delta}
+        assert AIOSService._apply_assistant_mode(command, intent, {"request": {"assistant_mode":"auto", "project_workspace":"/tmp/project"}}) is intent
+    for command in ["วันนี้อากาศเบาสบาย", "เสียงดังเพราะอะไร", "ทำต่อให้หน่อย"]:
+        intent = IntentRouter().route(command)
+        assert not any(action.type == "browser.media_volume" for action in intent.actions)
 
 
 def test_intent_router_resolves_descriptive_website_before_opening():

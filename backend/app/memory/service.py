@@ -5,6 +5,7 @@ from app.memory.repository import memory_repository
 from app.memory.retrieval import (
     detect_topic,
     embedding_service,
+    reranker,
     keyword_score,
     normalize_text,
     topic_compatible,
@@ -112,8 +113,13 @@ class MemoryService:
     def long_term(
         self,
     ):
-
+        memory_repository.prune_expired()
         return memory_repository.long_term()
+
+    def list_by_type(self, memory_type: MemoryType | str):
+        resolved = str(memory_type)
+        memory_repository.prune_expired()
+        return [item for item in memory_repository.long_term() if item.memory_type == resolved]
 
     def search(
         self,
@@ -160,7 +166,16 @@ class MemoryService:
                 continue
             ranked.append((score, memory))
         ranked.sort(key=lambda item: (item[0], item[1].id), reverse=True)
-        return [memory for _, memory in ranked[:limit]]
+        candidates = ranked[:settings.retrieval_candidate_limit]
+        scores = reranker.scores(normalized_query, [memory.content for _, memory in candidates])
+        if scores is not None:
+            candidates = [item for _, item in sorted(zip(scores, candidates), key=lambda pair: pair[0], reverse=True)]
+            result = [memory for _, memory in candidates[:limit]]
+            memory_repository.touch([item.id for item in result])
+            return result
+        result = [memory for _, memory in ranked[:limit]]
+        memory_repository.touch([item.id for item in result])
+        return result
 
     @staticmethod
     def _expired(expires_at, now: datetime) -> bool:

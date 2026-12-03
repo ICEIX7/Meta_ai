@@ -82,3 +82,30 @@ async def test_executor():
     assert len(results) == 2
     assert results[0].status == ExecutorStatus.SUCCESS
     assert results[1].status == ExecutorStatus.SUCCESS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    ExecutorResult(status=ExecutorStatus.FAILED, error="tool unavailable"),
+    ExecutorResult(status=ExecutorStatus.SUCCESS, verification={"passed": False}),
+    ExecutorResult(status=ExecutorStatus.SUCCESS, output={"ok": False}),
+])
+async def test_reported_failure_stops_remaining_actions_and_dependents(failure):
+    calls = []
+
+    class Dispatcher:
+        async def dispatch(self, action):
+            calls.append(action.type)
+            return failure
+
+    plan = Plan(goal="Goal", reasoning="Test", tasks=[
+        Task(id=1, title="Read", description="Read evidence", capability="coding",
+             actions=[Action(type="coding.inspect"), Action(type="coding.patch")]),
+        Task(id=2, title="Publish", description="Dependent effect", capability="github",
+             depends_on=[1], actions=[Action(type="github.push")]),
+    ])
+    results = await Executor(Dispatcher()).execute(plan)
+    assert len(results) == 1
+    assert calls == ["coding.inspect"]
+    assert plan.tasks[0].status.value == "failed"
+    assert plan.tasks[1].status.value == "pending"

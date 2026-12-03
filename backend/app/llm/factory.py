@@ -25,6 +25,9 @@ def has_llm_provider_override() -> bool:
 
 
 def get_llm_provider_by_name(provider_name: str):
+    from app.llm.local_policy import require_model_access
+    name = provider_name.strip().lower()
+    require_model_access(name, settings.ollama_base_url if name == "ollama" else "")
     providers = {
         "ollama": ollama_provider,
         "openai": openai_provider,

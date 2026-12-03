@@ -40,6 +40,8 @@ class RubaseTool(Tool):
         }
 
     async def _generate(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.llm.local_policy import require_model_access
+        require_model_access("rubase")
         if not settings.rubase_api_key or not settings.rubase_base_url:
             raise RuntimeError("Rubase ยังไม่พร้อมค่ะ ต้องตั้ง RUBASE_API_KEY และ RUBASE_BASE_URL ใน backend/.env")
         kind = str(arguments.get("kind") or "image").strip().lower()

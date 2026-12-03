@@ -1,6 +1,7 @@
 "use client";
 
 import { create } from "zustand";
+import {removeSecretaryPlan} from "@/lib/secretary";
 import type {
   ChatMessage,
   ChatSessionSummary,
@@ -15,6 +16,8 @@ import type {
 const CHAT_HISTORY_KEY = "niva-chat-history";
 const ACTIVE_CHAT_KEY = "niva-active-chat-id";
 const DEFAULT_CHAT_ID = "default";
+const MAX_CHAT_SESSIONS = 16;
+const MAX_MESSAGES_PER_SESSION = 120;
 const welcomeMessage: ChatMessage = {
   id: "welcome",
   role: "system",
@@ -65,7 +68,11 @@ function writeChatSessions(sessions: ChatSessionSummary[]) {
     return;
   }
 
-  localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(sessions.slice(0, 24)));
+  const compact = sessions.slice(0, MAX_CHAT_SESSIONS).map((session) => ({
+    ...session,
+    messages: session.messages.slice(-MAX_MESSAGES_PER_SESSION),
+  }));
+  localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(compact));
 }
 
 function readActiveChatId() {
@@ -95,6 +102,7 @@ function makeChatSession(id = crypto.randomUUID()): ChatSessionSummary {
 }
 
 function summarizeSession(id: string, messages: ChatMessage[]) {
+  const boundedMessages = messages.slice(-MAX_MESSAGES_PER_SESSION);
   const userMessage = messages.find((message) => message.role === "user");
   const lastMeaningful = [...messages].reverse().find((message) => message.role !== "system");
   return {
@@ -102,7 +110,7 @@ function summarizeSession(id: string, messages: ChatMessage[]) {
     title: userMessage?.content.slice(0, 48) || "New chat",
     lastMessage: lastMeaningful?.content.slice(0, 72) || "No messages yet",
     updatedAt: new Date().toISOString(),
-    messages,
+    messages: boundedMessages,
   };
 }
 
@@ -121,12 +129,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   setPlan: (plan) => set({ plan }),
   addMessage: (message) =>
     set((state) => {
-      const messages = [...state.messages, { ...message, createdAt: message.createdAt || new Date().toISOString() }];
+      const messages = [...state.messages, { ...message, createdAt: message.createdAt || new Date().toISOString() }]
+        .slice(-MAX_MESSAGES_PER_SESSION);
       const session = summarizeSession(state.activeChatId, messages);
       const sessions = [
         session,
         ...state.chatSessions.filter((item) => item.id !== state.activeChatId),
-      ].slice(0, 24);
+      ].slice(0, MAX_CHAT_SESSIONS);
       writeChatSessions(sessions);
       writeActiveChatId(session.id);
       return {
@@ -170,7 +179,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   },
   newChatSession: () => {
     const session = makeChatSession();
-    const sessions = [session, ...get().chatSessions].slice(0, 24);
+    const sessions = [session, ...get().chatSessions].slice(0, MAX_CHAT_SESSIONS);
     writeChatSessions(sessions);
     writeActiveChatId(session.id);
     set({
@@ -180,6 +189,10 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     });
   },
   deleteChatSession: (id) => {
+    if(typeof window!=='undefined'){
+      removeSecretaryPlan(window.localStorage,id);
+      window.dispatchEvent(new CustomEvent('niva:chat-deleted',{detail:id}));
+    }
     const remaining = get().chatSessions.filter((session) => session.id !== id);
 
     if (remaining.length === 0) {

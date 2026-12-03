@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "primary_python": "/Users/kritsanapol/Desktop/all work/ai-os/backend/.venv-typhoon-asr/bin/python",
+  "primary_model": "/Users/kritsanapol/Desktop/all work/ai-os/backend/models/typhoon-asr-realtime/typhoon-asr-realtime.nemo",
+  "review_python": "/Users/kritsanapol/Desktop/all work/ai-os/backend/.venv-mlx-asr/bin/python",
+  "review_model": "/Users/kritsanapol/Desktop/all work/ai-os/backend/models/qwen3-asr-1.7b-8bit"
+}

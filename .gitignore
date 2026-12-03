@@ -38,6 +38,12 @@ src/lib/impeccable/[0-9a-f]*/
 
 # Python
 .venv/
+.venv-mlx-asr/
+.venv-native-audio/
+.venv-native-thai/
+local-voice.json
+local-native-audio.json
+local-hermes.json
 __pycache__/
 *.py[cod]
 .pytest_cache/

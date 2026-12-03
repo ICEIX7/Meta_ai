@@ -12,6 +12,7 @@ export type ExecutorResult = {
   status: "success" | "failed";
   output?: unknown;
   error?: string | null;
+  verification?: { passed?: boolean; evidence_level?: string; action?: string; [key: string]: unknown };
 };
 
 export type AIOSResult = {
@@ -34,6 +35,9 @@ export type AIOSResult = {
     message?: string | null;
   } | null;
   verification?: {
+    status?: string;
+    verification_scope?: string;
+    objective_complete?: boolean;
     passed?: boolean;
     requires_review?: boolean;
     checks?: Array<{ name: string; passed: boolean }>;
@@ -189,6 +193,8 @@ export type Plan = {
 };
 
 export type ChatMessage = {
+  liveEnvironment?: import("./live-environment").LiveEnvironment;
+  environmentImage?: { src: string; alt: string; link?: string };
   id: string;
   role: "system" | "user" | "assistant";
   content: string;

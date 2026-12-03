@@ -23,5 +23,4 @@ export const navSections = [
   { id: "graph", label: "Activity", icon: GitBranch },
   { id: "tools", label: "Skills", icon: Wrench },
   { id: "memory", label: "Memory", icon: Brain },
-  { id: "settings", label: "Settings", icon: Settings },
 ];

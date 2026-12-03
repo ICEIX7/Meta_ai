@@ -11,6 +11,8 @@ VISION_MARKERS = (
     "qwen2-vl",
     "qwen2.5vl",
     "qwen2.5-vl",
+    "qwen3-vl",
+    "qwen3vl",
     "bakllava",
 )
 
@@ -33,26 +35,43 @@ def apply_task_profile(
     intent: str,
     command: str,
 ) -> str:
-    """Route obvious tasks to the most suitable configured profile.
+    """Select a configured profile afresh for each goal, not the previous UI choice."""
 
-    This mutates runtime settings intentionally; the dashboard already exposes
-    the selected mode as mutable runtime state.
-    """
+    if settings.local_models_only:
+        profile = (_voice_profile(command) if intent == "voice_command" else
+                   "smart" if intent in {"coding_task", "browser_analyze", "vision_command", "medical_reference", "spreadsheet_edit"}
+                   or any(term in command.lower() for term in ("วิเคราะห์", "สรุป", "วางแผน", "analyze", "summarize", "plan")) else "fast")
+        settings.llm_profile = profile
+        settings.llm_provider = "ollama"
+        settings.ollama_model = settings.ollama_fast_model if profile == "fast" else settings.ollama_smart_model
+        return profile
 
-    if intent == "vision_command" and provider_configured("gemini"):
-        settings.llm_profile = "smart"
+    if intent == "coding_task" and settings.coding_provider.strip().lower() in {"ollama", "compatible", "openai", "gemini", "typhoon"} and provider_configured(settings.coding_provider):
+        provider = settings.coding_provider.strip().lower()
+        settings.llm_profile = "custom"
+        settings.llm_provider = provider
+        setattr(settings, {"ollama": "ollama_model", "compatible": "compatible_model", "openai": "openai_model", "gemini": "gemini_model", "typhoon": "typhoon_model"}[provider], settings.coding_model)
+        return "custom"
+
+    if intent == "vision_command" and not settings.desktop_cloud_text_only and provider_configured("gemini"):
+        settings.llm_profile = "custom"
         settings.llm_provider = "gemini"
         settings.gemini_model = settings.gemini_pro_model
-        return "smart"
+        return "custom"
+
+    if settings.primary_provider in {"openai", "compatible", "typhoon", "gemini"} and provider_configured(settings.primary_provider):
+        simple = intent in {"open_url", "browser_search", "browser_control", "desktop_app", "remember", "traffic_query"}
+        settings.llm_provider = "ollama" if simple and not settings.desktop_cloud_text_only else settings.primary_provider
+        settings.llm_profile = "custom"
+        if settings.llm_provider == 'ollama':
+            settings.ollama_model = settings.ollama_fast_model
+        return "custom"
 
     if intent == "voice_command":
         return _apply_profile(_voice_profile(command))
 
     if intent in {"open_url", "browser_search", "browser_control", "desktop_app", "remember", "traffic_query"}:
         return _apply_profile("fast")
-
-    if settings.llm_profile.strip().lower() == "pro":
-        return _apply_profile("pro")
 
     if intent in {"browser_analyze", "vision_command", "medical_reference", "spreadsheet_edit", "coding_task"}:
         return _apply_profile("smart")
@@ -61,7 +80,7 @@ def apply_task_profile(
     if any(term in lowered for term in ("วิเคราะห์", "สรุป", "analyze", "summarize", "plan", "วางแผน")):
         return _apply_profile("smart")
 
-    return settings.llm_profile
+    return _apply_profile("fast")
 
 
 def _voice_profile(command: str) -> str:
@@ -106,6 +125,12 @@ def provider_model(
         return settings.typhoon_model
 
     if normalized == "compatible":
+        if profile == "fast":
+            return settings.compatible_fast_model
+        if profile == "smart":
+            return settings.compatible_smart_model
+        if profile == "pro":
+            return settings.compatible_pro_model
         return settings.compatible_model
 
     return "unsupported"
@@ -115,6 +140,11 @@ def provider_configured(
     provider: str,
 ) -> bool:
     normalized = provider.strip().lower()
+
+    if settings.local_models_only and normalized != "ollama":
+        return False
+    if settings.desktop_cloud_text_only and normalized not in {'ollama',settings.desktop_cloud_provider}:
+        return False
 
     if normalized == "ollama":
         return True
@@ -150,6 +180,8 @@ def model_capabilities(
 
     if supports_vision(provider, model):
         capabilities.append("vision")
+    if "coder" in lowered_model:
+        capabilities.append("coding")
 
     return sorted(set(capabilities))
 
@@ -162,9 +194,11 @@ def supports_vision(
     lowered_model = model.lower()
 
     if normalized == "gemini":
-        return provider_configured("gemini")
+        return not settings.desktop_cloud_text_only and provider_configured("gemini")
 
     if normalized == "openai":
+        if settings.desktop_cloud_text_only:
+            return False
         return provider_configured("openai") and any(
             marker in lowered_model
             for marker in ("gpt-4", "gpt-5", "vision", "4o")
@@ -189,7 +223,10 @@ def _apply_profile(
     }[profile].strip().lower()
 
     if not provider_configured(provider):
-        return settings.llm_profile
+        provider = settings.fast_provider.strip().lower()
+        if not provider_configured(provider):
+            provider = "ollama"
+        profile = "fast"
 
     settings.llm_profile = profile
     settings.llm_provider = provider

@@ -27,6 +27,8 @@ class ProductReadinessService:
         score = round(((completed + partial * 0.5) / len(checks)) * 100)
 
         return {
+            "scope": "configuration_checklist_not_product_acceptance",
+            "acceptance_verified": False,
             "score": score,
             "stage": self._stage(score),
             "checks": checks,
@@ -53,8 +55,8 @@ class ProductReadinessService:
         return self._check(
             "local_model",
             "Local model route",
-            "ready" if settings.ollama_model else "partial",
-            f"Ollama route is configured for {settings.ollama_model}.",
+            "partial",
+            f"Ollama route is configured for {settings.ollama_model}; this snapshot has not contacted the model.",
             "Run `ollama serve` and pull the selected model before using local chat.",
         )
 
@@ -63,8 +65,8 @@ class ProductReadinessService:
         return self._check(
             "cloud_model",
             "Cloud model fallback",
-            "ready" if configured else "partial",
-            "At least one cloud provider is configured." if configured else "No cloud provider key is configured yet.",
+            "partial",
+            "Cloud credentials exist but connectivity and quota are unverified." if configured else "No cloud provider key is configured yet.",
             "Add Gemini/OpenAI/Typhoon/OpenAI-compatible key for stronger reasoning and fallback.",
         )
 
@@ -73,8 +75,8 @@ class ProductReadinessService:
         return self._check(
             "vision",
             "Vision analysis",
-            "ready" if ready else "partial",
-            "A vision-capable route is available." if ready else "Uploads/camera work, but active model may be text-only.",
+            "partial",
+            "A vision-capable route is configured, but actual pixel analysis is unverified." if ready else "No confirmed vision-capable route; image metadata is not visual analysis.",
             "Use Gemini/OpenAI vision or an Ollama vision model such as llava/moondream/minicpm-v.",
         )
 
@@ -95,7 +97,7 @@ class ProductReadinessService:
             "Persistent memory",
             "ready",
             f"SQLite-backed long-term memory is available with {long_term} records.",
-            "Next: add semantic search, summaries, and per-account memory retention rules.",
+            "Verify retrieval quality and owner deletion/retention behavior with real tasks.",
         )
 
     def _check_permissions(self) -> dict[str, Any]:
@@ -114,7 +116,7 @@ class ProductReadinessService:
             "Browser agent loop",
             "partial",
             "Extension can observe pages, infer actions, filter unsafe selectors, and ask approval.",
-            "Next: add a backend step-loop that observes after each action until the goal completes.",
+            "Verify real browser action/observation loops, stale-target handling and owner approvals.",
         )
 
     def _check_desktop_bridge(self) -> dict[str, Any]:
@@ -123,7 +125,7 @@ class ProductReadinessService:
             "Desktop shell bridge",
             "partial",
             "Electron exposes backend, model, approval, file picker, and desktop state bridge methods.",
-            "Next: add tray, global shortcut, window/screen capture, signing, and updater.",
+            "Verify existing tray, shortcut, context and IPC on macOS; release signing, notarization and installer remain separate checks.",
         )
 
     def _check_streaming(self) -> dict[str, Any]:
@@ -131,8 +133,8 @@ class ProductReadinessService:
             "streaming",
             "Streaming responses",
             "partial",
-            "`/chat/stream` and `/os/stream` exist.",
-            "Next: wire the dashboard, extension, and desktop shell to consume streaming tokens.",
+            "Execution progress is connected through /os/run/stream; some text routes still stream a completed response.",
+            "Verify cancellation and disconnect recovery against real providers; do not equate chunking final text with native token streaming.",
         )
 
     def _check(
@@ -168,11 +170,7 @@ class ProductReadinessService:
         self,
         score: int,
     ) -> str:
-        if score >= 85:
-            return "Product beta"
-        if score >= 65:
-            return "MVP-ready foundation"
-        return "Prototype"
+        return "Configuration checklist (not acceptance certification)"
 
     def _recommendations(
         self,

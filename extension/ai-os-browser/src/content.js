@@ -3709,12 +3709,14 @@ async function runPendingYouTubePlayback(container) {
   if (media.volume === 0) media.volume = 0.75;
 
   try {
-    await media.play();
+    if (media.paused || media.ended) await media.play();
   } catch {
-    const playButton = document.querySelector("button.ytp-large-play-button, button.ytp-play-button");
-    if (playButton) activateElement(playButton);
+    // The toolbar button toggles play/pause; autoplay may have started while
+    // play() was pending. Only use the explicit large Play control if paused.
+    const playButton = document.querySelector("button.ytp-large-play-button");
+    if (media.paused && playButton) activateElement(playButton);
     try {
-      await media.play();
+      if (media.paused || media.ended) await media.play();
     } catch {
       // A browser-level autoplay policy may still require one physical click.
     }

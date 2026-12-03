@@ -23,25 +23,33 @@ class TyphoonProvider(LLMProvider):
         messages: list[dict],
         format: str | None = None,
     ) -> str:
+        from app.llm.local_policy import require_model_access
+        endpoint = (self.base_url or settings.typhoon_base_url).rstrip('/')
+        require_model_access("typhoon", endpoint)
+        if settings.desktop_cloud_text_only:
+            from app.llm.cloud_text import require_quota
+            require_quota()
+            if (self.model or settings.typhoon_model) != 'typhoon-v2.5-30b-a3b-instruct':
+                raise PermissionError('โหมดฟรีอนุญาตเฉพาะโมเดล Typhoon ที่ตั้งไว้ค่ะ')
         if not self.api_key:
             raise RuntimeError("Missing Typhoon API key.")
 
         payload = {
             "model": self.model or settings.typhoon_model,
             "messages": messages,
+            "max_tokens": 1400,
         }
         if settings.llm_profile == "fast":
-            # Keep fast routing responsive without truncating structured Thai answers.
-            payload.update({"max_tokens": 1400, "temperature": 0.2})
+            payload["temperature"] = 0.2
 
         if format is not None:
             payload["response_format"] = {
                 "type": "json_object" if format == "json" else format,
             }
 
-        async with self.client_factory(timeout=settings.llm_timeout_seconds) as client:
+        async with self.client_factory(timeout=settings.llm_timeout_seconds, follow_redirects=False, trust_env=False) as client:
             response = await client.post(
-                f"{(self.base_url or settings.typhoon_base_url).rstrip('/')}/chat/completions",
+                f"{endpoint}/chat/completions",
                 headers={
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
@@ -49,6 +57,10 @@ class TyphoonProvider(LLMProvider):
                 json=payload,
             )
 
+            if settings.desktop_cloud_text_only and response.status_code == 429:
+                from app.llm.cloud_text import block_quota, require_quota
+                block_quota()
+                require_quota()
             response.raise_for_status()
             data = response.json()
 

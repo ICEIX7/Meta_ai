@@ -20,11 +20,11 @@ test('bridge registers explicit pairing/sharing and invalidates edited buffers',
     const extension = require('./extension');
     const context = { subscriptions: [], secrets: {} };
     extension.activate(context);
-    assert.equal(commands.size, 3);
+    assert.equal(commands.size, 6);
     assert.ok(commands.has('niva.pairEditor'));
     assert.ok(commands.has('niva.shareEditor'));
-    assert.equal(listeners.length, 5);
-    assert.equal(context.subscriptions.length, 9);
+    assert.equal(listeners.length, 7);
+    assert.equal(context.subscriptions.length, 15);
     context.subscriptions.forEach((item) => item.dispose());
   } finally { Module._load = original; }
 });

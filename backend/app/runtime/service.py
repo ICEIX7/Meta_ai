@@ -36,6 +36,8 @@ class RuntimeService:
 
     def select_model(self, provider: str, model: str | None = None) -> RuntimeModelsResponse:
         normalized = provider.strip().lower()
+        if settings.local_models_only and normalized != "ollama":
+            raise ValueError("นีว่าใช้โมเดลในเครื่องเท่านั้นค่ะ เลือกโมเดล Ollama ที่ติดตั้งไว้ได้")
         allowed = {"ollama", "openai", "gemini", "typhoon", "compatible"}
         selected_model = (model or "").strip()
 
@@ -129,7 +131,9 @@ class RuntimeService:
             )
 
         try:
-            async with httpx.AsyncClient(timeout=3) as client:
+            from app.llm.local_policy import require_model_access
+            require_model_access("ollama", settings.ollama_base_url)
+            async with httpx.AsyncClient(timeout=3, trust_env=not settings.local_models_only) as client:
                 response = await client.get(f"{settings.ollama_base_url.rstrip('/')}/api/tags")
                 response.raise_for_status()
                 data = response.json()
@@ -363,7 +367,7 @@ class RuntimeService:
         installed_ollama_models = await self._installed_ollama_models()
         ollama_vision_model = self._preferred_ollama_vision_model(installed_ollama_models)
 
-        if local_only:
+        if local_only or settings.local_models_only or settings.desktop_cloud_text_only:
             return [("ollama", ollama_vision_model)] if ollama_vision_model else []
 
         candidates: list[tuple[str, str]] = []
@@ -384,7 +388,9 @@ class RuntimeService:
 
     async def _installed_ollama_models(self) -> set[str]:
         try:
-            async with httpx.AsyncClient(timeout=3) as client:
+            from app.llm.local_policy import require_model_access
+            require_model_access("ollama", settings.ollama_base_url)
+            async with httpx.AsyncClient(timeout=3, trust_env=not settings.local_models_only) as client:
                 response = await client.get(f"{settings.ollama_base_url.rstrip('/')}/api/tags")
                 response.raise_for_status()
                 data = response.json()
@@ -404,6 +410,7 @@ class RuntimeService:
         configured = settings.ollama_vision_model.strip()
         candidates = [
             configured,
+            settings.local_vision_candidate,
             settings.ollama_model,
             "llava",
             "llava:latest",
@@ -456,6 +463,11 @@ class RuntimeService:
         payload: str,
         prompt: str,
     ) -> str:
+        from app.llm.local_policy import require_model_access
+        if settings.desktop_cloud_text_only:
+            from app.llm.local_policy import LocalModelPolicyError
+            raise LocalModelPolicyError('โหมดคลาวด์นี้อนุญาตเฉพาะข้อความ ไม่ส่งภาพให้ Gemini ค่ะ')
+        require_model_access("gemini")
         async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
             response = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -494,6 +506,10 @@ class RuntimeService:
         payload: str,
         prompt: str,
     ) -> str:
+        from app.llm.local_policy import require_model_access, LocalModelPolicyError
+        if settings.desktop_cloud_text_only:
+            raise LocalModelPolicyError('อนุญาต GPT เฉพาะข้อความ ไม่ส่งภาพไปคลาวด์ค่ะ')
+        require_model_access("openai")
         async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
             response = await client.post(
                 "https://api.openai.com/v1/chat/completions",
@@ -533,12 +549,17 @@ class RuntimeService:
         payload: str,
         prompt: str,
     ) -> str:
-        async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
+        from app.llm.local_policy import require_model_access
+        from app.llm.local_queue import local_inference_queue
+        require_model_access("ollama", settings.ollama_base_url)
+        async with local_inference_queue().slot(), httpx.AsyncClient(timeout=settings.llm_timeout_seconds, trust_env=not settings.local_models_only) as client:
             response = await client.post(
                 f"{settings.ollama_base_url.rstrip('/')}/api/chat",
                 json={
                     "model": model,
                     "stream": False,
+                    "keep_alive": settings.ollama_keep_alive_seconds,
+                    "options": {"num_ctx": settings.ollama_context_tokens},
                     "messages": [
                         {
                             "role": "user",
@@ -603,6 +624,8 @@ class RuntimeService:
                 "qwen2-vl",
                 "qwen2.5vl",
                 "qwen2.5-vl",
+                "qwen3-vl",
+                "qwen3vl",
                 "bakllava",
             )
         )
@@ -651,7 +674,7 @@ class RuntimeService:
                 provider="openai",
                 model=settings.openai_model,
                 current=settings.llm_provider == "openai",
-                configured=bool(settings.openai_api_key),
+                configured=provider_configured("openai"),
                 notes="Requires OPENAI_API_KEY",
                 capabilities=model_capabilities("openai", settings.openai_model),
                 vision=supports_vision("openai", settings.openai_model),
@@ -661,7 +684,7 @@ class RuntimeService:
                 provider="gemini",
                 model=settings.gemini_model,
                 current=settings.llm_provider == "gemini",
-                configured=bool(settings.gemini_api_key),
+                configured=provider_configured("gemini"),
                 notes="Requires GEMINI_API_KEY",
                 capabilities=model_capabilities("gemini", settings.gemini_model),
                 vision=supports_vision("gemini", settings.gemini_model),
@@ -671,7 +694,7 @@ class RuntimeService:
                 provider="typhoon",
                 model=settings.typhoon_model,
                 current=settings.llm_provider == "typhoon",
-                configured=bool(settings.typhoon_api_key),
+                configured=provider_configured("typhoon"),
                 notes=f"Requires TYPHOON_API_KEY. Uses {settings.typhoon_base_url}",
                 capabilities=model_capabilities("typhoon", settings.typhoon_model),
                 vision=supports_vision("typhoon", settings.typhoon_model),
@@ -681,7 +704,7 @@ class RuntimeService:
                 provider="compatible",
                 model=settings.compatible_model,
                 current=settings.llm_provider == "compatible",
-                configured=bool(settings.compatible_api_key),
+                configured=provider_configured("compatible"),
                 notes=f"{settings.compatible_provider_name}. Uses {settings.compatible_base_url}",
                 capabilities=model_capabilities("compatible", settings.compatible_model),
                 vision=supports_vision("compatible", settings.compatible_model),
@@ -708,6 +731,15 @@ class RuntimeService:
         return "unknown"
 
     def _profile_infos(self) -> list[RuntimeModelProfile]:
+        if settings.local_models_only:
+            return [RuntimeModelProfile(
+                id=profile,label=profile.title(),provider="ollama",
+                model=settings.ollama_fast_model if profile=="fast" else settings.ollama_smart_model,
+                current=settings.llm_profile==profile,configured=True,
+                intent="Local conversation" if profile=="fast" else "Local reasoning and work planning",
+                notes="Local inference only. Installed models and actual quality must be checked separately.",
+                capabilities=["local","private","text"],
+            ) for profile in ("fast","smart","pro")]
         fast_provider = settings.fast_provider.strip().lower()
         smart_provider = settings.smart_provider.strip().lower()
 

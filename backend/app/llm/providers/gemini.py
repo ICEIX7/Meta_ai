@@ -23,8 +23,18 @@ class GeminiProvider(LLMProvider):
         messages: list[dict],
         format: str | None = None,
     ) -> str:
+        from app.llm.local_policy import require_model_access
+        require_model_access("gemini", self.base_url)
+        restricted = settings.desktop_cloud_text_only
+        if restricted:
+            from app.llm.cloud_text import require_quota
+            require_quota()
+            if not settings.gemini_free_tier_confirmed:
+                raise PermissionError('ยังไม่ได้ยืนยันโปรเจกต์ Gemini Free Tier ที่ไม่ผูกบิลค่ะ')
         api_key = self.api_key if self.api_key is not None else settings.gemini_api_key
         model = self.model or settings.gemini_model
+        if restricted and model != 'gemini-3.6-flash':
+            raise PermissionError('โหมด Gemini ฟรีอนุญาตเฉพาะ Flash ที่กำหนดไว้ ไม่สลับเป็น Pro ค่ะ')
 
         if not api_key:
             raise RuntimeError("Missing Gemini API key. Add GEMINI_API_KEY in backend/.env and restart the backend.")
@@ -55,8 +65,14 @@ class GeminiProvider(LLMProvider):
             payload["generationConfig"] = {
                 "responseMimeType": "application/json",
             }
+        if restricted:
+            payload.setdefault('generationConfig', {}).update({'maxOutputTokens':4096,
+                'thinkingConfig':{'thinkingLevel':'low'}})
 
-        async with self.client_factory(timeout=settings.llm_timeout_seconds) as client:
+        options = {'timeout':settings.llm_timeout_seconds}
+        if restricted:
+            options.update(follow_redirects=False, trust_env=False)
+        async with self.client_factory(**options) as client:
             response = await client.post(
                 f"{self.base_url.rstrip('/')}/models/{model}:generateContent",
                 headers={
@@ -66,10 +82,16 @@ class GeminiProvider(LLMProvider):
                 json=payload,
             )
 
+            if restricted and response.status_code == 429:
+                from app.llm.cloud_text import block_quota, require_quota
+                block_quota()
+                require_quota()
+            if restricted and 300 <= response.status_code < 400:
+                raise PermissionError('Gemini redirect blocked; no credentials forwarded')
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
-                raise RuntimeError(self._friendly_http_error(exc, model)) from exc
+                raise RuntimeError(self._friendly_http_error(exc, model)) from None
 
             data = response.json()
 
@@ -112,7 +134,7 @@ class GeminiProvider(LLMProvider):
         texts = [
             str(part.get("text", ""))
             for part in parts
-            if isinstance(part, dict) and part.get("text")
+            if isinstance(part, dict) and part.get("text") and part.get('thought') is not True
         ]
 
         if not texts:

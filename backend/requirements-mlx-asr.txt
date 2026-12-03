@@ -1,0 +1,4 @@
+# Optional isolated Apple Silicon environment; not backend/.venv.
+mlx-qwen3-asr==0.4.4
+mlx==0.32.4
+numpy==2.5.4

@@ -3,6 +3,16 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 
 function activate(context) {
+  require('./work-coach').installWorkCoach(vscode, context, async (activity) => {
+    const base = new URL(context.globalState?.get('niva-paired-backend-url') || vscode.workspace.getConfiguration('niva').get('backendUrl'));
+    if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname) || base.username || base.password) throw new Error('Local backend required');
+    const token = await context.secrets.get('niva-editor-token');
+    if (!token) return;
+    const response = await fetch(new URL('/editor/work-activity', base), { method: 'POST', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-NIVA-Editor-Token': token },
+      body: JSON.stringify({ activity }), signal: AbortSignal.timeout(3000) });
+    if (!response.ok) throw new Error('Work activity rejected');
+  });
   const selectionKey = (selection) => JSON.stringify([selection.active.line, selection.active.character, selection.start.line, selection.start.character, selection.end.line, selection.end.character]);
   let sharedDocument;
   let sessionId;
@@ -134,7 +144,27 @@ function activate(context) {
   }));
   const heartbeat = setInterval(() => {
     if (sessionId) void send({}, '/editor/heartbeat').catch(() => {});
+    void publishWorkspace().catch(() => {});
   }, 3000);
+  let workspaceBusy = false;
+  async function publishWorkspace() {
+    if (workspaceBusy || !vscode.workspace.isTrusted) return;
+    const document = vscode.window.activeTextEditor?.document;
+    const folder = document?.uri?.scheme === 'file'
+      ? vscode.workspace.getWorkspaceFolder(document.uri)
+      : vscode.workspace.workspaceFolders?.[0];
+    if (!folder) return;
+    const token = await context.secrets.get('niva-editor-token');
+    if (!token) return;
+    const base = new URL(pairedBackendUrl || vscode.workspace.getConfiguration('niva').get('backendUrl'));
+    if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname) || base.username || base.password) return;
+    workspaceBusy = true;
+    try {
+      await fetch(new URL('/editor/workspace', base), { method: 'POST', redirect: 'error',
+        headers: {'Content-Type': 'application/json', 'X-NIVA-Editor-Token': token},
+        body: JSON.stringify({workspace: folder.uri.fsPath}), signal: AbortSignal.timeout(2500) });
+    } finally { workspaceBusy = false; }
+  }
   context.subscriptions.push({dispose() {clearInterval(heartbeat);}});
 }
 

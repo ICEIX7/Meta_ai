@@ -9,8 +9,10 @@ from app.planner.models import Plan
 
 class CheckpointStatus:
     PENDING = "pending"
+    RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+    NEEDS_ATTENTION = "needs_attention"
 
 
 class ExecutionCheckpoint(BaseModel):

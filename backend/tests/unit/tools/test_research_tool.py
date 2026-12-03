@@ -68,6 +68,17 @@ def test_youtube_music_query_removes_command_and_search_noise():
     tool = ResearchTool()
 
     assert tool._clean_youtube_music_query("นีว่าเปิดเพลง รักนะแต่ว่า official music video") == "รักนะแต่ว่า"
+    assert tool._clean_youtube_music_query("ในว่าเปิดเพลงลอสตาให้หน่อย") == "Lost Stars"
+
+
+@pytest.mark.parametrize("title,matches", [
+    ("Adam Levine - Lost Stars (from Begin Again)", True),
+    ("Lost Stars Official MV", True),
+    ("ไหนว่าเด็กใต้ไม่ใช่สเปค - Official MV", False),
+    ("Lost Starship", False),
+])
+def test_named_song_requires_title_match_not_just_search_rank(title, matches):
+    assert ResearchTool.youtube_title_matches("Lost Stars", title) is matches
 
 
 @pytest.mark.asyncio

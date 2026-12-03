@@ -6,8 +6,11 @@
   "main": "src/main.js",
   "scripts": {
     "build:ui": "npm --prefix ../../frontend run build",
-    "dev": "electron .",
-    "start": "npm run build:ui && electron .",
+    "dev": "node scripts/dev-live.js",
+    "dev:plain": "electron .",
+    "start": "electron .",
+    "prepare:desktop": "npm run build:ui",
+    "package:mac": "npm run prepare:desktop && node package-macos.js",
     "test": "node --test src/*.test.js"
   },
   "build": {

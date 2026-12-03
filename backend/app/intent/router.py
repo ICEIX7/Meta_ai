@@ -3,9 +3,15 @@ from urllib.parse import quote_plus
 
 from app.intent.models import IntentAction
 from app.intent.models import RoutedIntent
+from app.intent.music_request import strip_music_wake_prefix
+from app.intent.health_subject import health_subject, veterinary_url
+from app.intent.understanding import request_contract, leisure_idea_request, everyday_choice_request, casual_reaction_request
+from app.language.thai_assistant import current_music_recommendation
 from app.desktop import app_catalog
 from app.rules.engine import Rule, RuleEngine
 from app.rules.learner import rule_learner
+from app.voice.music_spelling import music_artist_spelling, music_title_spelling
+from app.prompt.continuity import is_contextual_comparison_followup
 
 
 def _spoken_percentage(text: str) -> int | None:
@@ -213,6 +219,11 @@ class IntentRouter:
         "โรงพยาบาล",
         "คลินิก",
         "สุขภาพ",
+        "ประจำเดือน",
+        "เมนส์",
+        "menstrual",
+        "missed period",
+        "late period",
         "มะเร็ง",
         "medical",
         "symptom",
@@ -253,7 +264,8 @@ class IntentRouter:
         "ตาราง",
     }
     _coding_terms = {
-        "เขียนโค้ด", "แก้โค้ด", "แก้บั๊ก", "debug", "code", "coding", "program",
+        "เขียนโค้ด", "แก้โค้ด", "ตรวจโค้ด", "เช็คโค้ด", "เช็กโค้ด", "ดูโค้ด",
+        "แก้บั๊ก", "debug", "code", "coding", "program",
         "refactor", "test", "pytest", "typescript", "javascript", "python", "repository", "repo",
         "โปรเจกต์", "project", "autopilot", "execute mode", "โหมด execute",
     }
@@ -267,10 +279,12 @@ class IntentRouter:
             Rule("explicit_memory", 1100, text_rule(self._route_remember)),
             Rule("time_query", 1050, text_rule(self._route_time_query)),
             Rule("system_metrics", 1040, text_rule(self._route_system_query)),
+            Rule("context_inventory", 1038, text_rule(self._route_inventory)),
             Rule("realtime_traffic", 1035, text_rule(self._route_traffic_query)),
             Rule("weather", 1030, text_rule(self._route_weather_query)),
             Rule("biometric_enrollment", 1000, text_rule(self._route_biometric_enroll)),
             Rule("browser_analysis", 950, context_rule(self._route_browser_analysis)),
+            Rule("presentation_task", 940, text_rule(self._route_presentation)),
             Rule("media_discovery", 900, text_rule(self._route_media_discovery)),
             Rule("browser_control", 850, text_rule(self._route_browser_control)),
             Rule("vision", 800, context_rule(self._route_vision)),
@@ -298,6 +312,43 @@ class IntentRouter:
                 confidence=0.0,
                 reasoning="Empty command.",
             )
+
+        # Natural/ASR variants of a destructive desktop command must be
+        # recognized before the generic speech-act contract can mistake an
+        # unfamiliar synonym (for example "เคลียร์") for a question.
+        if self._is_close_all_desktop_command(text):
+            close_all = self._route_desktop(text)
+            if close_all:
+                return close_all
+
+        if everyday_choice_request(text):
+            return RoutedIntent(
+                intent="question", confidence=0.97, target=text, actions=[], should_use_llm=True,
+                reasoning="User asked NIVA to compare alternatives, not execute an activity mentioned in them.",
+            )
+        if current_music_recommendation(text):
+            return RoutedIntent(
+                intent="question", confidence=0.96, target=text, actions=[], should_use_llm=True,
+                reasoning="User requested a current music recommendation list; retrieve fresh evidence without starting playback.",
+            )
+        if leisure_idea_request(text) or casual_reaction_request(text):
+            return RoutedIntent(intent='question',confidence=.95,actions=[],should_use_llm=True,
+                reasoning='A leisure idea or social reaction is conversation, not authorization to execute tools.')
+        request_context = context.get("request") if isinstance(context.get("request"), dict) else {}
+        conversation = request_context.get("conversation") if isinstance(request_context.get("conversation"), list) else []
+        if is_contextual_comparison_followup(text, conversation):
+            return RoutedIntent(
+                intent="question", confidence=0.94, target=text, actions=[], should_use_llm=True,
+                reasoning="A short comparison continues alternatives explicitly established in recent conversation.",
+            )
+        contract = request_contract(text)
+        if contract["mode_hint"] == "explain":
+            medical = self._route_medical_reference(text, context) if contract['speech_act'] == 'question' else None
+            if medical:
+                return medical
+            return RoutedIntent(intent="question", confidence=0.7, target=text, actions=[],
+                                reasoning="Explicit explanatory question; mentioning a tool or topic does not authorize execution.",
+                                should_use_llm=True)
 
         matched = self.rules.evaluate(text, context, source)
         if matched:
@@ -447,6 +498,14 @@ class IntentRouter:
             actions=[action],
             should_use_llm=False,
         )
+
+    def _route_presentation(self, text: str) -> RoutedIntent | None:
+        if not re.search(r"(?:ทำ|สร้าง|แก้|ช่วย|create|make|edit).*(?:สไลด์|พรีเซน|presentation|slides?)", text, re.IGNORECASE):
+            return None
+        return RoutedIntent(intent="presentation_task", confidence=0.96,
+                            target="Canva" if re.search(r"canva|แคนวา|แคนว่า|ฉันว่า", text, re.IGNORECASE) else "presentation",
+                            reasoning="Presentation authoring is work, not navigation or casual conversation.",
+                            actions=[], should_use_llm=True)
 
     def _route_correction(self, text: str) -> RoutedIntent | None:
         match = re.match(
@@ -664,6 +723,50 @@ class IntentRouter:
         requires_approval = False
 
         command_prefix = r"^(?:(?:ช่วย|รบกวน|please|นีว่า|นิวา|นี่ว่า|นี้ว่า|niva)\s*){0,2}"
+        current_media_reference = bool(re.search(
+            r"(?:เพลงนี้|เพลงที่(?:กำลัง)?(?:เปิด|เล่น)(?:อยู่)?|ตอนนี้(?:กำลัง)?(?:เปิด|เล่น)เพลง|"
+            r"what(?:'s| is) (?:this|the current) (?:song|track)|current (?:song|track))",
+            lowered,
+        ))
+        current_media_question = bool(re.search(
+            r"(?:ชื่อ|อะไร|เนื้อเพลง|ความหมาย|แปล|ศิลปิน|ใครร้อง|ข้อมูล|lyrics?|meaning|artist|who sings?)",
+            lowered,
+        ))
+        if current_media_reference and current_media_question:
+            return RoutedIntent(
+                intent="browser_control",
+                confidence=0.98,
+                target="browser.media_status",
+                reasoning="Resolve references to this/current song from the live player before answering.",
+                actions=[IntentAction(type="browser.media_status", input={"question": text})],
+                should_use_llm=True,
+            )
+        if re.match(command_prefix + r"(?:กด\s*)?(?:ข้ามโฆษณา|skip\s+(?:the\s+)?ads?)(?:\s|ให้|หน่อย|บน|ใน|$)", lowered):
+            return RoutedIntent(intent="browser_control", confidence=0.98, target="browser.media_skip_ad",
+                                reasoning="Skip a YouTube advertisement using its available skip control.",
+                                actions=[IntentAction(type="browser.media_skip_ad", input={})], should_use_llm=False)
+        skip = re.match(command_prefix + r"(?:(?:เปลี่ยน|ข้าม|ไป|เล่น)\s*(?:เป็น|ไป)?\s*)?เพลง\s*(ถัดไป|ต่อไป|หน้า|ก่อนหน้า|ก่อนหน้านี้|ที่แล้ว)(?=\s|นะ|จะ|จ้ะ|ให้|หน่อย|ครับ|ค่ะ|คะ|$)|" + command_prefix + r"(?:next|previous)\s+(?:song|track)\b|" + command_prefix + r"(?:ข้าม\s*เพลง|skip\s+(?:song|track))(?=\s|ให้|หน่อย|ครับ|ค่ะ|$)", lowered)
+        if not skip:
+            skip = re.match(
+                command_prefix
+                + r"(?:(?:เปิด|เล่น)\s*เพลง\s*(?:แล้ว|และ|ก่อน)?\s*)?"
+                  r"(?:(?:เปลี่ยน|สลับ|ข้าม|เอา)\s*(?:เป็น|ไป)?\s*)?"
+                  r"(?:เพลง\s*)?(?:อื่น|ใหม่)(?=\s|ให้|หน่อย|ครับ|ค่ะ|คะ|ที|$)",
+                lowered,
+            )
+        if skip and not re.search(r"คืออะไร|หมายความ|แปลว่า|ทำงานยังไง|ทำอย่างไร|how does|what does", lowered):
+            previous = bool(re.search(r"ก่อนหน้า|ที่แล้ว|\bprevious\b", skip.group(0)))
+            action = "browser.media_previous" if previous else "browser.media_next"
+            return RoutedIntent(intent="browser_control", confidence=0.96, target=action,
+                                reasoning="Explicit track transport request precedes incidental coding keywords.",
+                                actions=[IntentAction(type=action, input={})], should_use_llm=False)
+        if re.search(r"เสียง|\bvolume\b", lowered) and re.search(r"เพราะอะไร|ทำไม|คืออะไร|หมายความ", lowered) and not re.match(command_prefix + r"(?:ลดเสียง|เพิ่มเสียง|เบาเสียง|เร่งเสียง)", lowered):
+            return None
+        short_media = re.fullmatch(command_prefix + r"(เบา(?:ลง)?|ดัง(?:ขึ้น)?)(?:อีก)?(?:นิด(?:นึง|หนึ่ง)?|หน่อย|อีกหน่อย|ที|ครับ|ค่ะ|คะ|\s)*[.!?]*", lowered)
+        if short_media:
+            return RoutedIntent(intent="browser_control", confidence=0.94, target="browser.media_volume",
+                                reasoning="Short spoken media volume command; resolve the playing or recent tab without guessing.",
+                                actions=[IntentAction(type="browser.media_volume", input={"delta": -10 if short_media.group(1).startswith("เบา") else 10})], should_use_llm=False)
         click_match = re.match(
             command_prefix + r"(?:คลิก|กด|click)\s*(?:ที่|ปุ่ม|ลิงก์|เมนู)?\s*[\"'“”]?(.+?)[\"'“”]?(?:\s*(?:ให้หน่อย|หน่อย|ที|ด้วย|ครับ|ค่ะ))?$",
             text.strip(),
@@ -795,11 +898,27 @@ class IntentRouter:
             should_use_llm=True,
         )
 
+    def _route_inventory(self, text: str) -> RoutedIntent | None:
+        from app.context.inventory import is_inventory_question
+        if is_inventory_question(text):
+            return RoutedIntent(intent="question", confidence=0.99, target="context_inventory",
+                                reasoning="Read current app/tab inventory, never launch an app.", actions=[], should_use_llm=False)
+        return None
+
     def _route_desktop(
         self,
         text: str,
     ) -> RoutedIntent | None:
         lowered = text.lower().strip()
+        if self._is_close_all_desktop_command(lowered):
+            return RoutedIntent(
+                intent="desktop_app",
+                confidence=0.99,
+                target="all_user_apps",
+                reasoning="User explicitly asked to close all foreground user applications.",
+                actions=[IntentAction(type="desktop.close_all_apps", input={"exclude": ["NIVA", "Finder", "system"]}, requires_approval=True)],
+                should_use_llm=False,
+            )
         has_desktop_verb = any(verb in lowered for verb in self._desktop_verbs)
         casual_app = self._casual_desktop_app_target(lowered)
         if not has_desktop_verb and not casual_app:
@@ -879,7 +998,9 @@ class IntentRouter:
     ) -> RoutedIntent | None:
         lowered = text.lower()
         tokens = set(re.findall(r"[\w\u0E00-\u0E7F]+", lowered))
-        if not any((term in tokens if len(term) <= 2 else term in lowered) for term in self._medical_terms):
+        from app.intent.menstrual import menstrual_topic
+        from app.language.hives_information import hives_topic
+        if not hives_topic(text) and not menstrual_topic(text) and not any((term in tokens if len(term) <= 2 else term in lowered) for term in self._medical_terms):
             return None
 
         query = self._cleanup_target(text)
@@ -897,6 +1018,7 @@ class IntentRouter:
                         "platform": "google",
                         "query": query,
                         "purpose": "medical_references",
+                        "health_subject": health_subject(query),
                     },
                     requires_approval=False,
                 )
@@ -907,6 +1029,18 @@ class IntentRouter:
     @staticmethod
     def _best_medical_reference_url(query: str) -> str:
         lowered = query.lower()
+        from app.intent.menstrual import menstrual_topic, PERIOD_REFERENCE
+        if menstrual_topic(query):
+            return PERIOD_REFERENCE
+        animal_reference = veterinary_url(query)
+        if animal_reference:
+            return animal_reference
+        from app.language.hives_information import hives_topic, HIVES_URL
+        if hives_topic(query):
+            return HIVES_URL
+        from app.language.allergy_information import allergy_topic, SOURCES
+        if allergy_topic(query):
+            return SOURCES[0][1]
         if any(term in lowered for term in ("โรคพุ่มพวง", "พุ่มพวง", "ลูปัส", "sle", "systemic lupus")):
             return "https://www.nhs.uk/conditions/lupus/"
         if "ไอ" in lowered or "cough" in lowered:
@@ -921,8 +1055,8 @@ class IntentRouter:
         self,
         text: str,
     ) -> RoutedIntent | None:
-        lowered = text.lower()
-        if not re.search(r"(เปิด|เล่น|ฟัง|หา|search|play|open)", lowered):
+        lowered = strip_music_wake_prefix(text).lower()
+        if not re.search(r"(เปิด|เล่น|ฟัง|สุ่ม|search|play|open)", lowered) and not re.match(r"(?:หา|ค้นหา)\s*(?:เพลง|music|song)", lowered):
             return None
 
         if not re.search(r"(เพลง|music|song|track|artist|ศิลปิน)", lowered):
@@ -930,7 +1064,12 @@ class IntentRouter:
 
         platform = self._music_platform(lowered)
         query = self._music_query(text)
-        generic_request = query == "เพลงฮิต"
+        artist_request = bool(re.search(r"เพลง\s*ของ|(?:songs?|music)\s+by\b", lowered))
+        if artist_request:
+            query = music_artist_spelling(query)
+        from app.intent.music_request import music_category_query
+        category_request = not artist_request and music_category_query(query)
+        generic_request = query == "เพลงฮิต" or category_request
         url = self._music_url(platform, query)
         platform_label = {
             "youtube": "YouTube",
@@ -954,7 +1093,11 @@ class IntentRouter:
                         "query": query,
                         "musicRequest": True,
                         "genericMusicRequest": generic_request,
-                        "autoPlayFirst": platform == "youtube" and bool(re.search(r"(เปิด|เล่น|play)", lowered)),
+                        "musicRequestKind": "artist" if artist_request else "category" if category_request else "song",
+                        "musicCategoryRequest": category_request,
+                        "autoPlayFirst": platform == "youtube" and bool(re.search(r"(เปิด|เล่น|ฟัง|สุ่ม|play)", lowered)),
+                        "randomizeTop": bool(re.search(r'สุ่ม|\brandom\b', lowered)),
+                        "selectionPolicy": "highest_views_among_relevant_results",
                     },
                     requires_approval=False,
                 )
@@ -1022,7 +1165,7 @@ class IntentRouter:
 
     @staticmethod
     def _is_search_request(text: str) -> bool:
-        stripped = re.sub(r"^(?:ช่วย|รบกวน|please|นีว่า|นิวา|niva)\s*", "", text.strip(), flags=re.IGNORECASE)
+        stripped = re.sub(r"^(?:(?:งั้น|งั้นก็|นีว่า|นี่ว่า|นิวา|niva|ช่วย|รบกวน|please)\s*[,،]?\s*)+", "", text.strip(), flags=re.IGNORECASE)
         search_verbs = ("ค้นหา", "หา", "เสิร์ช", "search", "look up", "find")
         if any(stripped.startswith(verb) for verb in search_verbs):
             return True
@@ -1171,20 +1314,33 @@ class IntentRouter:
         self,
         text: str,
     ) -> str:
-        query = text.strip()
+        query = strip_music_wake_prefix(text)
+        query = re.sub(r"\s+(?:นีว่า|นิวา|นี่ว่า|นี้ว่า|niva)\s*[.!?]*$", "", query, flags=re.IGNORECASE)
         query = re.sub(r"^(?:นีว่า\s*)?(?:จำไว้(?:ว่า)?|remember(?: that)?)\s*(?:ให้)?\s*", "", query, flags=re.IGNORECASE)
-        query = re.sub(r"^(ช่วย|รบกวน|please|เอาจี้|นีว่า|นิวา|นี่ว่า|นี้ว่า|มีว่า|niva)\s*", "", query, flags=re.IGNORECASE)
+        query = re.sub(r"^(?:(?:ช่วย|รบกวน|please|เอาจี้|นีว่า|นิวา|นี่ว่า|นี้ว่า|มีว่า|ในว่า|niva)\s*)+", "", query, flags=re.IGNORECASE)
+        query = re.sub(r'^(?:หา|ค้นหา)\s*(?:เพลง|music|song)\s*', '', query, flags=re.IGNORECASE)
+        query = re.sub(r"^สุ่ม\s*", "", query)
+        # A platform immediately after the opening verb is a destination, not a song title.
+        query = re.sub(r"^(?:เปิด|เล่น|ฟัง|open|play)\s*(?:youtube music|youtube|ยูทูปมิวสิค|ยูทูป|ยูทูบ|spotify|apple music|soundcloud)(?=\s|ให้|เพลง|$)\s*", "", query, flags=re.IGNORECASE)
         query = re.sub(r"เปิด\s*เพลง\s*(ของ|ขอ)?\s*", "", query, flags=re.IGNORECASE)
-        query = re.sub(r"(เล่น|ฟัง)\s*เพลง\s*(ของ|ขอ)?\s*", "", query, flags=re.IGNORECASE)
+        query = re.sub(r"(?:อยาก\s*)?(เล่น|ฟัง)\s*เพลง\s*(ของ|ขอ)?\s*", "", query, flags=re.IGNORECASE)
         query = re.sub(r"(เอา\s*สัก\s*เพลง|สัก\s*เพลง|อะไรก็ได้เลย|อะไรก็ได้)\s*", " ", query, flags=re.IGNORECASE)
-        query = re.sub(r"(เปิด|เล่น|ฟัง|หา|search|play|open)\s*", "", query, flags=re.IGNORECASE)
-        query = re.sub(r"(เพลง|music|song|track|artist|ศิลปิน)\s*", "", query, flags=re.IGNORECASE)
-        query = re.sub(r"(ให้หน่อย|หน่อย|ด้วย|ครับ|ค่ะ|คับ|จ้า|please|เอา\s*สัก|สัก)\s*", " ", query, flags=re.IGNORECASE)
+        query = re.sub(r"(?:เปิด|เล่น|ฟัง|หา)\s*|\b(?:search|play|open)\b\s*", "", query, flags=re.IGNORECASE)
+        query = re.sub(r"^\s*(?:songs?|music)\s+by\s+", "", query, flags=re.IGNORECASE)
+        query = re.sub(r"(?:เพลง|ศิลปิน)\s*|\b(?:music|song|track|artist)\b\s*", "", query, flags=re.IGNORECASE)
+        query = re.sub(r"(?:ให้หน่อย|หน่อย|ด้วย|ครับ|ค่ะ|คับ|จ้า|เอา\s*สัก|สัก)\s*|\bplease\b\s*", " ", query, flags=re.IGNORECASE)
         query = re.sub(r"\b(on|in|บน|ใน)\s*(youtube music|youtubemusic|youtube|yt|spotify|apple music|applemusic|soundcloud)\b", "", query, flags=re.IGNORECASE)
         query = re.sub(r"(บน|ใน)\s*(ยูทูปมิวสิค|ยูทูป|สปอติฟาย)", "", query, flags=re.IGNORECASE)
         query = re.sub(r"^\s*(ขอ|ของ|หา|search for)\s*", "", query, flags=re.IGNORECASE)
         query = query.strip(" :：-")
-        return query or "เพลงฮิต"
+        # A category or repeated random request is not the literal song title.
+        if re.search(r"ฮิต|ยอดนิยม|สุ่ม|\b(?:popular|hits?|random)\b", query, re.IGNORECASE) and re.fullmatch(
+            r"(?:(?:ฮิต(?:ยอดนิยม)?|ยอดนิยม|สุ่ม|มา|เลย|popular|hits?|random)|\s)+", query, re.IGNORECASE,
+        ):
+            query = ""
+        if query.lower() in {"any", "some", "a"}:
+            query = ""
+        return music_title_spelling(query) if query else "เพลงฮิต"
 
     def _music_url(
         self,
@@ -1240,7 +1396,8 @@ class IntentRouter:
         text: str,
         platform: str,
     ) -> str:
-        query = re.sub(r"^(ช่วย|รบกวน|please|เอาจี้|นิวา|niva)\s*", "", text.strip(), flags=re.IGNORECASE)
+        query = re.sub(r"^(?:(?:งั้น|งั้นก็|นีว่า|นี่ว่า|นิวา|niva|ช่วย|รบกวน|please|เอาจี้)\s*[,،]?\s*)+", "", text.strip(), flags=re.IGNORECASE)
+        query = re.sub(r"^(?:ค้นหาข้อมูล|หาข้อมูล)\s*(?:เรื่อง|เกี่ยวกับ)?\s*", "หา ", query)
         compound = re.search(rf"(?:แล้ว|และ|จากนั้น)\s*{self._search_verbs}\s+(.+)$", query, re.IGNORECASE)
         if compound:
             query = compound.group(1)
@@ -1308,6 +1465,36 @@ class IntentRouter:
             or lowered.startswith("close ")
             or lowered.startswith("quit ")
         )
+
+    @staticmethod
+    def _is_close_all_desktop_command(text: str) -> bool:
+        """Recognize natural close-everything requests without treating media controls as apps."""
+        lowered = re.sub(r"[\s,.!?]+", " ", str(text).lower()).strip()
+        lowered = re.sub(
+            r"^(?:(?:เฮ้|โอเค|งั้น|เอาล่ะ|ทีนี้)\s*)?(?:(?:นีว่า|นิวา|นี่ว่า|มีว่า|ในว่า)\s*)?(?:ช่วย|รบกวน|please)?\s*",
+            "",
+            lowered,
+        ).strip()
+        # These have their own controls; "ปิดเสียงทั้งหมด" must never quit apps.
+        if re.search(r"(?:เสียง|ลำโพง|ไมค์|เพลง|วิดีโอ|วีดีโอ|โฆษณา|แท็บ|tab|กล้อง|หน้าจอ)", lowered, re.I):
+            return False
+        close = any(term in lowered for term in (
+            "ปิด", "ออกจาก", "ออกให้", "เลิกใช้", "เคลียร์", "จบการทำงาน", "หยุดการทำงาน",
+        )) or bool(re.search(r"\b(?:quit|close|exit|terminate)\b", lowered, re.I))
+        all_scope = bool(re.search(
+            r"(?:ทั้งหมด|ทั้งเครื่อง|ทุก(?:ตัว|อัน|แอป|แอพ|โปรแกรม|หน้าต่าง|อย่าง)?|ให้หมด|ออกหมด|ปิดหมด|เคลียร์หมด|(?:all|every)\s+(?:apps?|programs?|applications?|windows?)|everything)",
+            lowered,
+            re.I,
+        ))
+        desktop_scope = bool(re.search(
+            r"(?:แอป|แอพ|โปรแกรม|application|apps?|programs?|หน้าต่าง|ที่เปิดอยู่|ที่ทำงานอยู่|ที่รันอยู่|running|ในเครื่อง|บนเครื่อง|ทั้งเครื่อง)",
+            lowered,
+            re.I,
+        ))
+        # A close verb plus an explicit universal is enough ("ปิดให้หมดเลย").
+        # Desktop scope also tolerates ASR dropping the universal's last syllable.
+        asr_all = desktop_scope and bool(re.search(r"(?:หมด|ทุก|ทั้ง)", lowered))
+        return close and (all_scope or asr_all)
 
     def _casual_desktop_app_target(
         self,

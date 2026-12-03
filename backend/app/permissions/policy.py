@@ -6,13 +6,14 @@ from app.permissions.models import PermissionDecision
 class PermissionPolicy:
 
     high_risk_actions = {
+        "canva.generate",
         "desktop.clipboard_get",
         "desktop.clipboard_set",
         "desktop.close_app",
+        "desktop.close_all_apps",
         "desktop.hotkey",
         "desktop.keystroke",
         "desktop.mouse_click",
-        "desktop.open_app",
         "filesystem.write",
         "terminal.run",
         "coding.write",

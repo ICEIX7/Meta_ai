@@ -12,6 +12,7 @@ IntentType = Literal[
     "desktop_app",
     "medical_reference",
     "spreadsheet_edit",
+    "presentation_task",
     "coding_task",
     "voice_command",
     "vision_command",

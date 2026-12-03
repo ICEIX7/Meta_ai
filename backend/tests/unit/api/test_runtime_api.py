@@ -13,6 +13,34 @@ from app.runtime.models import VoiceCommandRequest
 
 
 @pytest.mark.asyncio
+async def test_voice_evaluation_requires_owner_labels_and_does_not_save(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Evaluation must not persist audio or teach itself")
+    monkeypatch.setattr(runtime_module.memory_service, "remember", unexpected)
+    data = {"cases": [{"expected": "", "actual": "Yeah", "decision": "accept", "latency_ms": 10}]}
+    with pytest.raises(HTTPException) as denied:
+        await runtime_module.runtime_evaluate_voice(runtime_module.VoiceEvaluationRequest(**data))
+    assert denied.value.status_code == 403
+    report = await runtime_module.runtime_evaluate_voice(runtime_module.VoiceEvaluationRequest(**data, approved=True))
+    assert report["false_submissions_on_silence"] == 1
+    assert report["settings_changed"] is False
+
+
+@pytest.mark.asyncio
+async def test_reviewer_selection_requires_owner_and_configured_provider(monkeypatch):
+    monkeypatch.setattr(settings, "review_provider", "")
+    with pytest.raises(HTTPException) as denied:
+        await runtime_module.select_reviewer(runtime_module.ReviewerSelection(provider="ollama"))
+    assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as unsupported:
+        await runtime_module.select_reviewer(runtime_module.ReviewerSelection(provider="invented", approved=True))
+    assert unsupported.value.status_code == 400
+    result = await runtime_module.select_reviewer(runtime_module.ReviewerSelection(provider="ollama", approved=True))
+    assert result["provider"] == "ollama"
+    assert result["requires_per_chat_consent"]
+
+
+@pytest.mark.asyncio
 async def test_voice_dictionary_requires_explicit_confirmation(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Unapproved correction was saved")
@@ -52,6 +80,7 @@ async def test_voice_dictionary_saves_owner_terms_exactly(monkeypatch):
 @pytest.mark.asyncio
 async def test_runtime_models_and_select_provider(monkeypatch):
     monkeypatch.setattr(settings, "ollama_model", "qwen2.5:3b")
+    monkeypatch.setattr(settings, "llm_profile", "custom")
     models = await runtime_module.runtime_models()
 
     assert {item.provider for item in models.models} == {"ollama", "openai", "gemini", "typhoon", "compatible"}

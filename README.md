@@ -26,7 +26,8 @@ See [docs/niva-remodel-blueprint.md](docs/niva-remodel-blueprint.md) for the pro
 - **Desktop renderer:** Next.js static interface bundled inside Electron for chat, control, planning, activity, skills, memory, model settings, uploads, and voice.
 - **Launch Center:** product-readiness page for setup, reliability, model capability, vision readiness, memory, approval safety, browser automation, and desktop bridge status.
 - **Browser extension:** Floating popup for normal web pages. It reads active page context, accepts text/voice/upload commands, proposes web actions, and asks approval before running page automation.
-- **Desktop app:** Electron shell that loads the dashboard and exposes a safe desktop bridge for backend status, model switching, and external URL opening.
+- **Desktop app:** Electron shell with local API pairing, tray/background services, scoped browser targeting and a local ad-hoc-signed macOS packaging path. Public signing/notarization is not complete.
+- **Canva:** direct owner OAuth, design reads and approval-gated presentation generation when the account has the required preview capability. Live account authorization remains required; arbitrary element editing is not implemented. See [Canva setup](docs/canva-connection.md).
 - **Models:** Ollama, OpenAI, Gemini, Typhoon, and OpenAI-compatible providers are represented in backend settings and UI selectors.
 - **Memory:** short-term chat memory plus SQLite-backed long-term memory records.
 - **Vision:** upload/camera image analysis routes to Gemini/OpenAI vision when configured, or to an installed Ollama vision model such as `llava`. Text-only chat models still work for normal chat.
@@ -45,23 +46,40 @@ See [docs/niva-remodel-blueprint.md](docs/niva-remodel-blueprint.md) for the pro
 | Phase 8 AI-OS | Partial | multi-agent and desktop/browser orchestration foundations |
 | Frontend Dashboard | Active | luxury green-white product UI, multi-page dashboard, chat history, model dropdowns |
 | Browser Extension | Active | page-aware popup, voice, upload, local settings, web automation approval |
-| Desktop App | Active scaffold | Electron shell ready for deeper native capture/control |
+| Desktop App | Local build available | Electron shell, local auth and ad-hoc macOS bundle; production signing and device acceptance remain |
 
 ## Start (Desktop-first)
 
-For normal use, NIVA does not need a browser dashboard or port 3000. The desktop app builds and loads its UI from local files and starts the backend when needed:
+For normal use, NIVA does not need a browser dashboard or port 3000. Build the UI after installation or source changes; ordinary launches use the existing build and start the backend when needed:
 
 ```bash
 cd desktop/niva-desktop
 npm install
+npm run prepare:desktop
 npm start
 ```
 
 For fully offline chat, start Ollama or keep the Ollama desktop service running. Cloud providers remain optional; when a configured cloud provider is unavailable or out of quota, NIVA automatically falls back to the configured local Ollama model.
 
+## Local Pairing And Verification
+
+Backend APIs require `X-NIVA-API-Token`, except health checks. On startup the backend creates `backend/data/api-token` with owner-only file permissions. Desktop attaches it only to the exact local backend origin. Editor Bridge retains its independent editor token. Never commit or share either token.
+
+The web dashboard shows a pairing screen when required; select the local `backend/data/api-token` file. Pairing lasts only for that browser tab's session. For the browser extension, open its Extension Options and enter the API pairing token; it is stored locally in the extension, not in Chrome Sync or the visited page.
+
+NIVA currently supports authenticated local loopback backends, not remote deployment. Run frontend tests with `npm test` in `frontend`. GitHub Actions runs backend unit/contracts, frontend lint/typecheck/tests/build, desktop and editor tests. CI does not certify real microphones, native browser automation, cloud credentials, signing, or notarization.
+
+Each AI-OS text command owns an isolated settings snapshot. Model routing and offline fallback inside one command no longer change another concurrent command or persist as the next command's defaults. Change runtime model settings explicitly to change defaults.
+
+See [docs/architecture-hardening.md](docs/architecture-hardening.md) for scope, migration and remaining release work.
+
 ## Development Servers
 
 Backend:
+
+From the repository root, run `zsh start-backend.command`. The launcher selects
+the backend directory automatically. Activating the virtual environment alone
+does not change the current directory.
 
 ```bash
 cd backend
@@ -441,6 +459,15 @@ npm run build
 - Presence greetings require Camera Awareness to be enabled. Frames are analyzed using the configured vision provider; only the latest text description is retained by the renderer.
 - Set `YOUTUBE_API_KEY` in `backend/.env` to let `research.youtube_search` verify and rank view counts through the YouTube Data API. Without it, NIVA returns a normal YouTube search URL and marks the result unverified.
 - Browser media commands include `เล่นคลิป`, `พักคลิป`, `ปิดเสียง`, `เปิดเสียง`, and `เสียง 30%`.
+
+## Office Workflow Preparation (v57)
+
+The Workflow toolbar opens a generic Excel/CSV preparation workbench. Choose
+columns, a record key, field names and a desired app/site; inspect validation
+errors and save a local chat-scoped plan. This stage does not fill or submit
+target forms. Background jobs now persist uncertain status across restarts
+without automatically replaying commands. See [implementation and remaining
+adapter work](docs/automation-preparation.md).
 
 ## Safety Rule
 

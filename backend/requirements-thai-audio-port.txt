@@ -1,0 +1,5 @@
+# Isolated checkpoint-conversion environment, never main backend dependencies.
+mlx==0.32.4
+numpy==2.5.4
+torch==2.14.1
+optimum-quanto==0.2.7

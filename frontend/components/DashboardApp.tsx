@@ -1,5 +1,6 @@
 import { DashboardShell } from "@/components/dashboard/DashboardShell";
+import { LocalBackendGate } from "@/components/LocalBackendGate";
 
 export function DashboardApp() {
-  return <DashboardShell />;
+  return <LocalBackendGate><DashboardShell /></LocalBackendGate>;
 }

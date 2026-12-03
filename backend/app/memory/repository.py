@@ -165,6 +165,35 @@ class MemoryRepository:
             self._execute("DELETE FROM long_term_memory WHERE id = ?", (memory_id,))
         return deleted
 
+    def touch(self, memory_ids: list[int]) -> None:
+        now = datetime.now(UTC).isoformat()
+        targets = set(memory_ids)
+        for memory in list(self._long_term):
+            if memory.id in targets:
+                self._replace(memory.model_copy(update={
+                    "last_used_at": now,
+                    "metadata": {**memory.metadata, "last_used_at": now},
+                }))
+
+    def prune_expired(self, now: datetime | None = None) -> int:
+        instant = now or datetime.now(UTC)
+        expired = []
+        for memory in self._long_term:
+            value = memory.metadata.get("expires_at")
+            if not value:
+                continue
+            try:
+                parsed = datetime.fromisoformat(str(value))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=UTC)
+                if parsed <= instant:
+                    expired.append(memory.id)
+            except ValueError:
+                continue
+        for memory_id in expired:
+            self.delete_long_term(memory_id)
+        return len(expired)
+
     def _resolve_db_path(
         self,
         db_path: str | Path | None,

@@ -3,13 +3,16 @@
   "displayName": "NIVA Editor Bridge",
   "description": "Explicitly share the active editor and language-provider evidence with local NIVA.",
   "publisher": "niva-local",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "engines": { "vscode": "^1.90.0" },
   "main": "./extension.js",
-  "activationEvents": ["onCommand:niva.shareEditor", "onCommand:niva.pairEditor"],
+  "activationEvents": ["onStartupFinished", "onCommand:niva.shareEditor", "onCommand:niva.pairEditor"],
   "capabilities": { "untrustedWorkspaces": { "supported": false } },
   "contributes": {
     "commands": [
+      { "command": "niva.startWorkCoach", "title": "NIVA: Start Work Coach" },
+      { "command": "niva.stopWorkCoach", "title": "NIVA: Stop Work Coach" },
+      { "command": "niva.workStatus", "title": "NIVA: Work Status" },
       { "command": "niva.pairEditor", "title": "NIVA: Pair Local Backend" },
       { "command": "niva.pairEditorFile", "title": "NIVA: Pair From Token File" },
       { "command": "niva.shareEditor", "title": "NIVA: Share Current Editor" }

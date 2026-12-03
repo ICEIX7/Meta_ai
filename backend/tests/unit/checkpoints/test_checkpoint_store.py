@@ -43,3 +43,16 @@ def test_checkpoint_store_fail_and_list():
     assert store.list() == [
         failed,
     ]
+
+
+def test_checkpoint_store_survives_restart_and_marks_interrupted_run(tmp_path):
+    path = tmp_path / "checkpoints.json"
+    store = CheckpointStore(path)
+    checkpoint = store.create(Plan(goal="durable", reasoning=""))
+    store.running(checkpoint.id)
+
+    restored = CheckpointStore(path).get(checkpoint.id)
+
+    assert restored is not None
+    assert restored.status == CheckpointStatus.NEEDS_ATTENTION
+    assert restored.metadata["recovered_after_restart"] is True

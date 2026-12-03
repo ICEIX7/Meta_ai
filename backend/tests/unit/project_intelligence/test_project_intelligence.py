@@ -115,3 +115,92 @@ def test_code_health_skips_lock_files_and_reports_static_evidence(tmp_path):
     assert any(item["symbol"] == "lonely_helper" for item in health["possibly_unused_symbols"])
     assert health["diagnostics"][0]["path"] == "src/broken.py"
     assert "dynamic import" in health["limitations"]
+
+
+def test_broad_thai_context_contains_actual_overview_and_balanced_modules(tmp_path):
+    (tmp_path / "README.md").write_text("# Farm controller\nControls irrigation and sensor readings.\n")
+    for module in ["api", "device", "web"]:
+        (tmp_path / module).mkdir()
+        (tmp_path / module / "main.py").write_text(f"def start_{module}():\n    return 'running'\n")
+    service = ProjectIntelligenceService(tmp_path)
+    result = service.context("โปรเจกต์นี้ทำอะไรและควรแก้อะไรต่อ")
+    assert "Controls irrigation" in str(result["source_excerpts"])
+    assert {item["path"] for item in result["source_excerpts"]} >= {
+        "README.md", "api/main.py", "device/main.py", "web/main.py"}
+    assert result["coverage"]["indexed_files"] == 4
+    assert result["coverage"]["complete_files_read"] == 4
+    assert not (tmp_path / ".niva").exists()
+
+
+def test_index_refreshes_after_edit_add_delete_without_persisting(tmp_path):
+    source = tmp_path / "main.py"
+    source.write_text("def old_name():\n    return 1\n")
+    service = ProjectIntelligenceService(tmp_path)
+    service.index(persist=False)
+    source.write_text("def fresh_implementation():\n    return 1234\n")
+    (tmp_path / "extra.py").write_text("def extra():\n    return 2\n")
+    assert service.symbols("fresh_implementation")
+    assert not service.symbols("old_name")
+    assert service.status()["summary"]["file_count"] == 2
+    source.unlink()
+    assert not service.symbols("fresh_implementation")
+    assert service.architecture()["summary"]["file_count"] == 1
+    assert not (tmp_path / ".niva").exists()
+
+
+def test_thai_audio_query_retrieves_english_source_and_direct_callers(tmp_path):
+    (tmp_path / "speech.py").write_text("def transcribe_audio():\n    return 'heard'\n")
+    (tmp_path / "main.py").write_text("from speech import transcribe_audio\n")
+    service = ProjectIntelligenceService(tmp_path)
+    result = service.context("ระบบเสียงทำงานยังไง")
+    assert any(item["path"] == "speech.py" for item in result["matches"])
+    assert {edge["source"] for edge in result["relationships"]} == {"main.py"}
+
+
+def test_prunes_virtual_environments_and_symlinks(tmp_path):
+    (tmp_path / "main.py").write_text("value = 1\n")
+    for directory in [".venv-native-audio", "node_modules", ".aws"]:
+        (tmp_path / directory).mkdir()
+        (tmp_path / directory / "private.py").write_text("excluded_sentinel = 1\n")
+    (tmp_path / "alias.py").symlink_to(tmp_path / "main.py")
+    service = ProjectIntelligenceService(tmp_path)
+    assert [item["path"] for item in service.index(persist=False)["files"]] == ["main.py"]
+
+
+def test_context_rechecks_safety_after_file_becomes_symlink(tmp_path):
+    (tmp_path / "main.py").write_text("public = 1\n")
+    secret = tmp_path / ".env"
+    secret.write_text("secret_marker=never_share")
+    service = ProjectIntelligenceService(tmp_path)
+    service.index(persist=False)
+    (tmp_path / "main.py").unlink()
+    (tmp_path / "main.py").symlink_to(secret)
+    assert "never_share" not in str(service.context("secret_marker"))
+
+
+def test_context_reports_truncation_and_enforces_source_budget(tmp_path):
+    for number in range(25):
+        (tmp_path / f"module_{number}.py").write_text("# context evidence\n" * 1000)
+    result = ProjectIntelligenceService(tmp_path).context("context", limit=10000)
+    assert len(result["relevant_files"]) <= 20
+    assert sum(len(item["content"]) for item in result["source_excerpts"]) <= 16000
+    assert result["coverage"]["complete_files_read"] == 0
+    assert result["coverage"]["indexed_files"] == 25
+
+
+def test_python_imports_resolve_nested_monorepo_package_roots(tmp_path):
+    package = tmp_path / "backend" / "app"
+    package.mkdir(parents=True)
+    (package / "main.py").write_text("from app.service import process\n")
+    (package / "service.py").write_text("def process():\n    return 1\n")
+    service = ProjectIntelligenceService(tmp_path)
+    assert service.dependencies("backend/app/service.py")["imported_by"] == ["backend/app/main.py"]
+
+
+def test_indexes_common_frontend_firmware_and_manifest_formats(tmp_path):
+    names = ["Panel.vue", "App.svelte", "main.dart", "App.kt", "main.cs", "schema.sql",
+             "requirements.txt", "go.mod", "CMakeLists.txt", "Makefile"]
+    for name in names:
+        (tmp_path / name).write_text("source evidence\n")
+    index = ProjectIntelligenceService(tmp_path).index(persist=False)
+    assert {item["path"] for item in index["files"]} == set(names)

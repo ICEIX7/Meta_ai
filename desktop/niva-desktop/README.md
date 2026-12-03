@@ -11,10 +11,11 @@ NIVA is desktop-first and offline-first. Electron loads the bundled local UI dir
 ```bash
 cd desktop/niva-desktop
 npm install
+npm run prepare:desktop
 npm start
 ```
 
-`npm start` builds the local renderer and opens NIVA. During UI development, build once and launch without rebuilding:
+`npm start` opens the prepared UI without rebuilding. After UI source updates rebuild explicitly:
 
 ```bash
 npm run build:ui
@@ -51,4 +52,15 @@ The desktop process checks `http://127.0.0.1:8000/health` and starts the backend
 - Uses camera-presence signals only when Camera Awareness is explicitly enabled, with a two-minute absence threshold and greeting cooldown.
 - Keeps real desktop control inside the backend permission layer.
 
-Next desktop work should add native tray controls, global shortcut capture, deeper screen/window context capture, richer permission center UI, and a signed macOS build pipeline.
+## Local macOS App Build
+
+Run `npm run package:mac` on a Mac. The resulting app and latest-build.json are in dist/. It has a verified ad-hoc signature for local use, not an Apple Developer signature or notarization. Do not describe it as a public release installer.
+
+Only backend source, lockfile, prepared frontend, desktop modules and the local VAD model are bundled. Owner .env, tokens and databases are excluded. Packaged startup stages backend code under NIVA's application-data/runtime/backend directory and preserves that directory's existing .env/data. It needs uv and Python dependencies on first launch; local inference also needs Ollama/models. A fresh packaged runtime defaults to local Ollama rather than copying cloud secrets.
+
+Errors starting uv/backend are recorded in backend-startup.log under NIVA application data and reported through backend status. The backend callback and API token belong to that runtime, not to another source checkout. Native microphone/camera/browser permission acceptance and Apple release signing remain separate manual checks.
+
+As of v57, Excel/CSV prepared plans and background-job recovery summaries use
+userData/state, shared across packaged versions. Recovered interrupted jobs are
+not replayed. The Workflow toolbar prepares mapped data only; target-specific
+fill/submit adapters are still required. See ../../docs/automation-preparation.md.

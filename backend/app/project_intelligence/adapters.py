@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -66,11 +67,15 @@ class ProjectAdapterService:
             "CMakeLists.txt", "Makefile", "platformio.ini",
         }
         roots = {self.workspace}
-        for manifest in manifests:
-            for found in self.workspace.glob(f"**/{manifest}"):
-                relative = found.parent.relative_to(self.workspace)
-                if len(relative.parts) <= 3 and not any(part.startswith(".") or part in {"node_modules", "dist", "build"} for part in relative.parts):
-                    roots.add(found.parent)
+        for directory, directories, names in os.walk(self.workspace, followlinks=False):
+            root = Path(directory)
+            depth = len(root.relative_to(self.workspace).parts)
+            directories[:] = sorted(name for name in directories
+                if depth < 3 and not name.startswith(".")
+                and name not in {"node_modules", "dist", "build", "coverage", "__pycache__"}
+                and not (root / name).is_symlink())
+            if any(name in manifests and not (root / name).is_symlink() for name in names):
+                roots.add(root)
         return sorted(roots)
 
     def _detect_root(self, root: Path) -> ProjectAdapter | None:

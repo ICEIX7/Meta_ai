@@ -17,6 +17,7 @@ class RunScope:
 
 run_scope: ContextVar[RunScope | None] = ContextVar("niva_run_scope", default=None)
 READ_ACTIONS = {
+    "canva.status", "canva.list", "canva.get", "canva.generation_status",
     "coding.inspect", "coding.search", "coding.diff",
     "browser.tabs", "browser.active_tab", "browser.inspect", "browser.verify",
     "project.index", "project.context", "project.architecture", "project.status", "project.search",

@@ -79,3 +79,51 @@ def test_clear_project_still_requires_approval(tmp_path):
     service = WorkspaceService(tmp_path / "workspaces.json")
     with pytest.raises(PermissionError):
         service.select("", approved=False)
+
+
+def test_chat_bindings_are_independent_and_do_not_rebind_global_tools(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir(); second.mkdir()
+    service = WorkspaceService(tmp_path / "state.json")
+    monkeypatch.setattr(service, "_rebind", lambda path: pytest.fail("Chat binding must not mutate tool workspace"))
+    service.bind_chat("a", str(first), approved=True)
+    service.bind_chat("b", str(second), approved=True)
+    assert service.state("a")["current"] == str(first)
+    assert service.state("b")["current"] == str(second)
+    assert service.state("new")["current"] is None
+    service.bind_chat("a", "", approved=True)
+    assert service.state("a")["current"] is None
+    assert service.state("b")["current"] == str(second)
+    assert service.is_authorized(str(second))
+
+
+def test_chat_binding_requires_owner_approval(tmp_path):
+    service = WorkspaceService(tmp_path / "state.json")
+    with pytest.raises(PermissionError):
+        service.bind_chat("a", str(tmp_path))
+
+
+def test_owner_default_project_is_reused_for_a_new_chat(tmp_path, monkeypatch):
+    project = tmp_path / "default-project"
+    project.mkdir()
+    service = WorkspaceService(tmp_path / "state.json")
+    monkeypatch.setattr(service, "_rebind", lambda path: None)
+    service.bind_chat("default", str(project), approved=True)
+    assert service.state("new-chat")["current"] == str(project)
+
+
+def test_execution_cannot_use_another_chats_project(tmp_path, monkeypatch):
+    from app.ai_os.service import AIOSService
+    from app.runtime import workspaces
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir(); second.mkdir()
+    service = WorkspaceService(tmp_path / "state.json")
+    service.bind_chat("a", str(first), approved=True)
+    service.bind_chat("b", str(second), approved=True)
+    rebound = []
+    monkeypatch.setattr(service, "_rebind", lambda path: rebound.append(path))
+    monkeypatch.setattr(workspaces, "workspace_service", service)
+    assert AIOSService._bind_requested_workspace({"request": {"context_task_id": "a", "project_workspace": str(second)}})
+    assert not rebound
+    assert AIOSService._bind_requested_workspace({"request": {"context_task_id": "a", "project_workspace": str(first)}}) is None
+    assert rebound == [first]

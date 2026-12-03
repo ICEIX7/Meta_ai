@@ -1,4 +1,5 @@
 import httpx
+from datetime import UTC, datetime
 
 from app.tools.base import Tool
 
@@ -28,12 +29,13 @@ class WeatherTool(Tool):
             response = await client.get("https://api.open-meteo.com/v1/forecast", params=params)
             response.raise_for_status()
             data = response.json()
+        metadata = {"source": "Open-Meteo", "fetched_at": datetime.now(UTC).isoformat(), "timezone": params["timezone"], "location": {"latitude": latitude, "longitude": longitude}}
         if action == "current":
-            return {"location": {"latitude": latitude, "longitude": longitude}, "current": data.get("current", {})}
+            return {**metadata, "current": data.get("current", {})}
         if action == "forecast":
-            return {"location": {"latitude": latitude, "longitude": longitude}, "hourly": data.get("hourly", {})}
+            return {**metadata, "hourly": data.get("hourly", {})}
         if action == "alerts":
-            return {"location": {"latitude": latitude, "longitude": longitude}, "alerts": self._alerts(data.get("hourly", {}))}
+            return {**metadata, "hourly": data.get("hourly", {}), "alerts": self._alerts(data.get("hourly", {}))}
         raise ValueError(f"Unknown weather action: {action}")
 
     @staticmethod

@@ -21,10 +21,12 @@ class ExecutorService:
     async def execute(
         self,
         plan: Plan,
+        progress_callback=None,
     ):
 
         return await self.executor.execute(
             plan,
+            progress_callback=progress_callback,
         )
 
 

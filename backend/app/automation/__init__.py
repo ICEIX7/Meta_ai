@@ -1,3 +1,5 @@
+"""Local, data-only workflow preparation. Target adapters are separate capabilities."""
+
 from app.automation.models import DesktopAutomationResult
 from app.automation.models import DesktopAutomationStep
 from app.automation.service import DesktopAutomationService

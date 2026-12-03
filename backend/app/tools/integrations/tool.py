@@ -11,12 +11,14 @@ class IntegrationsTool(Tool):
     schema = {"required": ["action"]}
 
     async def execute(self, arguments: dict):
+        from app.integrations.canva import canva_service
         action = str(arguments.get("action") or "").strip().lower()
         if action != "status":
             raise ValueError(f"Unknown integrations action: {action}")
         calendar_credentials = Path(settings.google_calendar_credentials_path).expanduser() if settings.google_calendar_credentials_path else None
         calendar_token = Path(settings.google_calendar_token_path).expanduser()
         return {
+            "canva": canva_service.status(),
             "calendar": {
                 "configured": bool(calendar_credentials and calendar_credentials.exists()),
                 "authorized": calendar_token.exists(),
